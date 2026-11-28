@@ -7,9 +7,11 @@
 #   Output: ~/Downloads/GLDL/subreddits/{subreddit}/; --new selects newest posts instead.
 #
 # Omit LIMIT for all available posts. Run any command with --help for options/examples.
-# Reddit uses Firefox cookies; set GL_REDDIT_BROWSER for another browser/profile.
-# gl-saved uses GL_REDDIT_USER from your shell (usually set in
-# ~/Sync/Ricing/.zshrc-private.zsh), otherwise it prompts for your username.
+# For gl-saved, sign in to Reddit in Firefox as GL_REDDIT_USER (usually set in
+# ~/Sync/Ricing/.zshrc-private.zsh). GL_REDDIT_SAVED_BROWSER selects another profile.
+# For authenticated Reddit downloads with gldl, gl-redditor, or gl-subreddit,
+# sign in to Reddit in Flatpak LibreWolf. These commands use Firefox when
+# that profile is absent. GL_REDDIT_BROWSER selects another browser/profile.
 # Video: best by default, except gldl uses 2nd-best (-1 selects best).
 # -2/-3/-4 prefer lower video ranks; missing ranks fall back to a better one.
 # gl-redditor/gl-subreddit keep the oldest identical media collection examined
@@ -45,6 +47,23 @@ _gl_reddit_url() {
   else
     print -r -- "$1"
   fi
+}
+
+_gl_reddit_browser() {
+  emulate -L zsh
+  local flatpak_profile="$HOME/.var/app/io.gitlab.librewolf-community/.librewolf"
+  if [[ -n "${GL_REDDIT_BROWSER:-}" ]]; then
+    print -r -- "$GL_REDDIT_BROWSER"
+  elif [[ -r "$flatpak_profile/profiles.ini" ]]; then
+    print -r -- "firefox:$flatpak_profile"
+  else
+    print -r -- firefox
+  fi
+}
+
+_gl_reddit_browser_help() {
+  print -r -- 'For authenticated Reddit downloads, sign in to Reddit in Flatpak LibreWolf.'
+  print -r -- 'Uses Firefox if the LibreWolf profile is absent. Set GL_REDDIT_BROWSER to override.'
 }
 
 _gl_check_program() {
@@ -91,7 +110,8 @@ _gl_reddit_start() {
 # Show failures and tell the user where to find the complete reports.
 _gl_reddit_report() {
   emulate -L zsh
-  local report="$1" rc="$2" saved="$3"
+  local report="$1" rc="$2" saved="$3" browser="$4" browser_setting=GL_REDDIT_BROWSER
+  [[ "$saved" == yes ]] && browser_setting=GL_REDDIT_SAVED_BROWSER
   local failed="$report/failed-posts.txt" inputs="$report/failed-input-urls.txt"
   local log="$report/gallery-dl.log"
   local problem=0 auth_hint=0
@@ -122,8 +142,8 @@ _gl_reddit_report() {
   if [[ -f "$log" ]] && grep -Eiq 'cookies?:.*(failed|missing|not found|unable)|no cookies|login required|unauthorized|forbidden|HTTP.*(401|403)|error.*(401|403)' "$log"; then
     problem=1
     auth_hint=1
-    print -u2 -r -- "Reddit authentication may have failed. Check that you are logged in with ${GL_REDDIT_BROWSER:-firefox} and that gallery-dl can read its cookies."
-    print -u2 -r -- 'Set GL_REDDIT_BROWSER if you use a different browser or profile.'
+    print -u2 -r -- "Reddit authentication may have failed. Check the Reddit login and cookies for '$browser'."
+    print -u2 -r -- "Set $browser_setting to select a different browser or profile."
   fi
 
   if (( ! problem && rc == 0 )) && [[ -f "$log" ]] && grep -Eiq '\[error\]|Failed to download' "$log"; then
@@ -136,7 +156,7 @@ _gl_reddit_report() {
     problem=1
     print -u2 -r -- "The download run failed with status $rc. See $log"
     if [[ "$saved" == yes ]] && (( ! auth_hint )); then
-      print -u2 -r -- "Saved posts require a Reddit login. Check cookies in ${GL_REDDIT_BROWSER:-firefox}."
+      print -u2 -r -- "Saved posts require a Reddit login. Check cookies for '$browser'."
     fi
     if [[ -f "$log" ]]; then
       grep -Ei '\[(error|warning)\]|\[error\]|\[warning\]' "$log" | tail -n 8 >&2
@@ -316,8 +336,8 @@ PY
 # VIDEO_RANK is 1 (best, gallery-dl default) or 2-4 (yt-dlp-ranked video-only stream).
 _gl_reddit_run() {
   emulate -L zsh
-  local out="$1" layout="$2" report="$3" video_rank="$4"
-  shift 4
+  local out="$1" layout="$2" report="$3" video_rank="$4" browser="$5"
+  shift 5
   local deduplicate=no
   if [[ "${1:-}" == --deduplicate ]]; then
     deduplicate=yes
@@ -370,7 +390,7 @@ _gl_reddit_run() {
     -o "extractor.reddit.postprocessors=$text_processor" \
     -o "downloader.ytdl.module=$ytdl_module" \
     "${video_options[@]}" \
-    --cookies-from-browser "${GL_REDDIT_BROWSER:-firefox}" \
+    --cookies-from-browser "$browser" \
     --sleep-request 2 \
     --write-log "$report/gallery-dl.log" \
     --Print-to-file 'error:{title} | https://www.reddit.com{permalink}' "$report/failed-posts.txt" \
@@ -389,6 +409,7 @@ gldl() {
   if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
     print -r -- 'Usage: gldl [-1|-2|-3|-4] URL|POST_ID [...]'
     print -r -- 'Download here. Reddit video: 2nd-best by default; -1 selects best.'
+    _gl_reddit_browser_help
     print -r -- 'Examples: gldl abc123    gldl -1 "https://www.reddit.com/r/linux/comments/abc123/"'
     return 0
   fi
@@ -426,7 +447,7 @@ gldl() {
 
   if (( ${#reddit[@]} )); then
     _gl_check_program gldl reddit || return $?
-    local report
+    local report browser="$(_gl_reddit_browser)"
     report="$(_gl_reddit_start gldl)" || { print -u2 -r -- 'gldl: cannot create temporary report directory.'; return 1; }
     local video_label
     case "$video_rank" in
@@ -436,8 +457,8 @@ gldl() {
       4) video_label='4th-best' ;;
     esac
     print -r -- "gldl: Reddit video preference: $video_label (rank $video_rank; falls back if unavailable)."
-    _gl_reddit_run "$PWD" flat "$report" "$video_rank" "${reddit[@]}" || rc=$?
-    _gl_reddit_report "$report" "$rc" no || err=1
+    _gl_reddit_run "$PWD" flat "$report" "$video_rank" "$browser" "${reddit[@]}" || rc=$?
+    _gl_reddit_report "$report" "$rc" no "$browser" || err=1
   elif [[ -n "$video_flag" ]]; then
     _gl_error gldl 'video quality flags apply only to Reddit posts'
     return 2
@@ -459,7 +480,7 @@ gl-saved() {
     print -r -- 'Usage: gl-saved [LIMIT] [-2|-3|-4]'
     print -r -- 'Download newest saved entries, grouped by subreddit. Best video is the default.'
     print -r -- 'Examples: gl-saved 20    gl-saved 50 -2'
-    print -r -- 'Username: GL_REDDIT_USER, otherwise a prompt.'
+    print -r -- 'Username: GL_REDDIT_USER, otherwise a prompt. Browser: Firefox or GL_REDDIT_SAVED_BROWSER.'
     return 0
   fi
 
@@ -494,12 +515,13 @@ gl-saved() {
   _gl_check_program gl-saved reddit || return $?
 
   local out="$HOME/Downloads/GLDL/reddit_posts_saved_new" report rc=0
+  local browser="${GL_REDDIT_SAVED_BROWSER:-firefox}"
   local -a opts
   [[ -n "$limit" ]] && opts+=(--post-range "1-$limit")
   report="$(_gl_reddit_start gl-saved)" || { print -u2 -r -- 'gl-saved: cannot create temporary report directory.'; return 1; }
   print -r -- "Saving posts to $out"
-  _gl_reddit_run "$out" subreddit "$report" "$video_rank" "${opts[@]}" "https://www.reddit.com/user/$username/saved/" || rc=$?
-  _gl_reddit_report "$report" "$rc" yes
+  _gl_reddit_run "$out" subreddit "$report" "$video_rank" "$browser" "${opts[@]}" "https://www.reddit.com/user/$username/saved/" || rc=$?
+  _gl_reddit_report "$report" "$rc" yes "$browser"
 }
 
 # Download submissions into ~/Downloads/GLDL/redditors/{author}/.
@@ -509,6 +531,7 @@ gl-redditor() {
     print -r -- 'Usage: gl-redditor [LIMIT] [--new|--top] [--time PERIOD] [-2|-3|-4] USER [...]'
     print -r -- 'Default: newest submissions, no limit, best video.'
     print -r -- 'PERIOD: all, year, month, week, day, hour (with --top).'
+    _gl_reddit_browser_help
     print -r -- 'Examples: gl-redditor 100 SomeUser'
     print -r -- '          gl-redditor 200 --top --time month -2 User1 User2'
     return 0
@@ -545,7 +568,7 @@ gl-redditor() {
   esac
   [[ "$sort" == top || "$period" == all ]] || { _gl_error gl-redditor '--time requires --top'; return 2; }
 
-  local user out="$HOME/Downloads/GLDL/redditors" report rc=0
+  local user out="$HOME/Downloads/GLDL/redditors" report rc=0 browser="$(_gl_reddit_browser)"
   for user in "${users[@]}"; do
     [[ -n "$user" && "$user" != *[^[:alnum:]_-]* ]] || { _gl_error gl-redditor "invalid username: $user"; return 2; }
     if [[ "$sort" == top ]]; then
@@ -557,8 +580,8 @@ gl-redditor() {
   _gl_check_program gl-redditor reddit || return $?
   [[ -n "$limit" ]] && opts+=(--post-range "1-$limit")
   report="$(_gl_reddit_start gl-redditor)" || { print -u2 -r -- 'gl-redditor: cannot create temporary report directory.'; return 1; }
-  _gl_reddit_run "$out" author "$report" "$video_rank" --deduplicate "${opts[@]}" "${urls[@]}" || rc=$?
-  _gl_reddit_report "$report" "$rc" no
+  _gl_reddit_run "$out" author "$report" "$video_rank" "$browser" --deduplicate "${opts[@]}" "${urls[@]}" || rc=$?
+  _gl_reddit_report "$report" "$rc" no "$browser"
 }
 
 # Download subreddit posts into ~/Downloads/GLDL/subreddits/{subreddit}/.
@@ -569,6 +592,7 @@ gl-subreddit() {
     print -r -- 'Default: top posts from the last year, minimum score 7000, best video.'
     print -r -- '--new downloads newest posts without a score threshold.'
     print -r -- 'PERIOD: all, year, month, week, day, hour (with --top).'
+    _gl_reddit_browser_help
     print -r -- 'Examples: gl-subreddit 100 linux'
     print -r -- '          gl-subreddit 200 --top --time month --score 1000 -2 linux'
     return 0
@@ -612,7 +636,7 @@ gl-subreddit() {
     min_score=7000
   fi
 
-  local sub out="$HOME/Downloads/GLDL/subreddits" report rc=0
+  local sub out="$HOME/Downloads/GLDL/subreddits" report rc=0 browser="$(_gl_reddit_browser)"
   for sub in "${subs[@]}"; do
     [[ -n "$sub" && "$sub" != *[^[:alnum:]_+]* ]] || { _gl_error gl-subreddit "invalid subreddit: $sub"; return 2; }
     if [[ "$sort" == top ]]; then
@@ -625,6 +649,6 @@ gl-subreddit() {
   [[ -n "$limit" ]] && opts+=(--post-range "1-$limit")
   [[ -n "$min_score" ]] && opts+=(--post-filter "score >= $min_score")
   report="$(_gl_reddit_start gl-subreddit)" || { print -u2 -r -- 'gl-subreddit: cannot create temporary report directory.'; return 1; }
-  _gl_reddit_run "$out" subreddit "$report" "$video_rank" --deduplicate "${opts[@]}" "${urls[@]}" || rc=$?
-  _gl_reddit_report "$report" "$rc" no
+  _gl_reddit_run "$out" subreddit "$report" "$video_rank" "$browser" --deduplicate "${opts[@]}" "${urls[@]}" || rc=$?
+  _gl_reddit_report "$report" "$rc" no "$browser"
 }

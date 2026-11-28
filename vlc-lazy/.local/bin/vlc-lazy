@@ -117,6 +117,8 @@ def vlc_command(config_path):
         "--no-media-library", "--no-auto-preparse",
         "--no-metadata-network-access", "--no-sub-autodetect-file",
         "--no-qt-privacy-ask", "--embedded-video", "--no-video-title-show",
+        # Repeating creates a new input. Keep Qt from activating its window.
+        "--qt-auto-raise=0",
         "--extraintf=luaintf", "--lua-intf=vlc_lazy",
         "--repeat", "--no-loop", "--file-caching=100",
         # Lua owns file-navigation keys, including after the playlist is empty.
