@@ -12,29 +12,6 @@ input {
     //mod-key "Alt"
     //mod-key-nested "Super"
 }
-// Main Monitor
-output "DP-2" {
-    hot-corners {
-        off
-    }
-    focus-at-startup
-}
-// Second Monitor
-output "HDMI-A-1" {
-    hot-corners {
-        off
-    }
-    transform "90"
-    position x=-1440 y=-1120
-
-    layout {
-        default-column-width { proportion 1.0; }
-    }
-}
-// TV
-output "HDMI-A-2" {
-    off
-}
 
 // Settings that influence how windows are positioned and sized.
 layout {
@@ -317,5 +294,7 @@ binds {
     // Powers off the monitors. To turn them back on, do any input.
     Mod+Shift+P { power-off-monitors; }
 }
-include "dms/binds.kdl"
-include "dms/alttab.kdl"
+
+include optional=true "dms/binds.kdl"
+include optional=true "dms/alttab.kdl"
+include optional=true "outputs.local.kdl"
