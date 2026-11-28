@@ -63,14 +63,10 @@ window-rule {
     open-maximized-to-edges true
 }
 
-// The following is added according to dms>Compositor Setup
-/-layer-rule {
-    match namespace="^quickshell$"
-    place-within-backdrop true
-}
-/-layer-rule {
-    match namespace="dms:blurwallpaper"
-    place-within-backdrop true
+// Nautilus opens slightly too wide if default-column-width is left empty
+window-rule {
+    match app-id=r#"^org\.gnome\.Nautilus$"#
+    default-column-width { proportion 0.5; }
 }
 
 environment {
@@ -277,5 +273,6 @@ binds {
 // dms and local overrides
 include optional=true "dms/binds.kdl"
 include optional=true "dms/alttab.kdl"
+include optional=true "dms/wpblur.kdl"
 include optional=true "input.local.kdl"
 include optional=true "outputs.local.kdl"
