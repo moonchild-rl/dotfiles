@@ -1,4 +1,8 @@
 -- Based on the official NvChad starter: https://github.com/NvChad/starter
+if vim.fn.has("nvim-0.12") == 0 then
+  error("This NvChad configuration requires Neovim 0.12 or newer")
+end
+
 vim.g.base46_cache = vim.fn.stdpath("data") .. "/base46/"
 vim.g.mapleader = " "
 
@@ -30,6 +34,7 @@ require("nvchad.options")
 require("nvchad.autocmds")
 vim.schedule(function()
   require("nvchad.mappings")
+  vim.keymap.set({ "n", "i", "x" }, "<C-s>", "<cmd>write<CR>", { desc = "Save file" })
 end)
 
 vim.api.nvim_create_autocmd("TextYankPost", {
