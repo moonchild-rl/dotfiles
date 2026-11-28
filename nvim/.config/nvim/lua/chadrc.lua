@@ -1,3 +1,3 @@
 return {
-  base46 = { theme = "onedark" },
+  base46 = { theme = "chadracula" },
 }
