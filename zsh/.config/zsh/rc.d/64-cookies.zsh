@@ -1,4 +1,43 @@
 # Download with cookies
+_mozilla_install_default_profile() {
+    local base="$1" profile
+    [[ -r "$base/profiles.ini" ]] || return 1
+
+    # Install sections store the default as a path relative to the profile root
+    # or as an absolute path for a profile outside that root.
+    profile=$(
+        awk '
+            /^\[Install[^]]*\]\r?$/ { in_install = 1; next }
+            /^\[/ { in_install = 0 }
+            in_install && /^Default=/ {
+                sub(/^Default=/, "")
+                sub(/\r$/, "")
+                print
+                exit
+            }
+        ' "$base/profiles.ini"
+    )
+    [[ -n "$profile" ]] || return 1
+    [[ "$profile" == /* ]] || profile="$base/$profile"
+    print -r -- "$profile"
+}
+
+_firefox_default_cookie_profile() {
+    local base profile
+    for base in "${XDG_CONFIG_HOME:-$HOME/.config}/mozilla/firefox" \
+        "$HOME/.mozilla/firefox" \
+        "$HOME/.var/app/org.mozilla.firefox/config/mozilla/firefox" \
+        "$HOME/.var/app/org.mozilla.firefox/.mozilla/firefox" \
+        "$HOME/snap/firefox/common/.mozilla/firefox"; do
+        profile=$(_mozilla_install_default_profile "$base") || continue
+        if [[ -r "$profile/cookies.sqlite" ]]; then
+            print -r -- "$profile"
+            return
+        fi
+    done
+    return 1
+}
+
 # Find the dedicated Firefox .youtube profile used for yt-dlp cookies
 _yt_firefox_profile() {
     local profile
@@ -60,36 +99,9 @@ lwc() {
         return 1
     fi
 
-    # Firefox/LibreWolf records the default profile for an installation
-    # as "Default=..." inside an [Install...] section of profiles.ini.
-    profile=$(
-        awk '
-            /^\[Install[^]]*\]$/ {
-                in_install = 1
-                next
-            }
-
-            /^\[/ {
-                in_install = 0
-            }
-
-            in_install && /^Default=/ {
-                sub(/^Default=/, "")
-                sub(/\r$/, "")
-                print
-                exit
-            }
-        ' "$ini"
-    )
-
-    if [[ -z "$profile" ]]; then
+    if ! profile=$(_mozilla_install_default_profile "$base"); then
         echo "Could not determine LibreWolf default profile from $ini" >&2
         return 1
-    fi
-
-    # profiles.ini normally stores the profile path relative to $base.
-    if [[ "$profile" != /* ]]; then
-        profile="$base/$profile"
     fi
 
     if [[ ! -d "$profile" ]]; then

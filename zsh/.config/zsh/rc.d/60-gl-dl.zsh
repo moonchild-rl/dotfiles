@@ -8,7 +8,8 @@
 #
 # Omit LIMIT for all available posts. Run any command with --help for options/examples.
 # For gl-saved, sign in to Reddit in Firefox as GL_REDDIT_USER (usually set in
-# ~/Sync/Ricing/.zshrc-private.zsh). GL_REDDIT_SAVED_BROWSER selects another profile.
+# ~/Sync/Ricing/.zshrc-private.zsh). gl-saved prefers Firefox's configured default
+# profile. GL_REDDIT_SAVED_BROWSER selects another browser or profile.
 # For authenticated Reddit downloads with gldl, gl-redditor, or gl-subreddit,
 # sign in to Reddit in Flatpak LibreWolf. These commands use Firefox when
 # that profile is absent. GL_REDDIT_BROWSER selects another browser/profile.
@@ -64,6 +65,19 @@ _gl_reddit_browser() {
 _gl_reddit_browser_help() {
   print -r -- 'For authenticated Reddit downloads, sign in to Reddit in Flatpak LibreWolf.'
   print -r -- 'Uses Firefox if the LibreWolf profile is absent. Set GL_REDDIT_BROWSER to override.'
+}
+
+_gl_reddit_saved_browser() {
+  emulate -L zsh
+  local profile
+  if [[ -n "${GL_REDDIT_SAVED_BROWSER:-}" ]]; then
+    print -r -- "$GL_REDDIT_SAVED_BROWSER"
+  elif (( $+functions[_firefox_default_cookie_profile] )) &&
+       profile="$(_firefox_default_cookie_profile)"; then
+    print -r -- "firefox:$profile"
+  else
+    print -r -- firefox
+  fi
 }
 
 _gl_check_program() {
@@ -480,7 +494,8 @@ gl-saved() {
     print -r -- 'Usage: gl-saved [LIMIT] [-2|-3|-4]'
     print -r -- 'Download newest saved entries, grouped by subreddit. Best video is the default.'
     print -r -- 'Examples: gl-saved 20    gl-saved 50 -2'
-    print -r -- 'Username: GL_REDDIT_USER, otherwise a prompt. Browser: Firefox or GL_REDDIT_SAVED_BROWSER.'
+    print -r -- 'Username: GL_REDDIT_USER, otherwise a prompt.'
+    print -r -- 'Uses the default Firefox profile. Set GL_REDDIT_SAVED_BROWSER to override.'
     return 0
   fi
 
@@ -515,7 +530,7 @@ gl-saved() {
   _gl_check_program gl-saved reddit || return $?
 
   local out="$HOME/Downloads/GLDL/reddit_posts_saved_new" report rc=0
-  local browser="${GL_REDDIT_SAVED_BROWSER:-firefox}"
+  local browser="$(_gl_reddit_saved_browser)"
   local -a opts
   [[ -n "$limit" ]] && opts+=(--post-range "1-$limit")
   report="$(_gl_reddit_start gl-saved)" || { print -u2 -r -- 'gl-saved: cannot create temporary report directory.'; return 1; }
