@@ -10,9 +10,8 @@
 # For gl-saved, sign in to Reddit in Firefox as GL_REDDIT_USER (usually set in
 # ~/Sync/Ricing/.zshrc-private.zsh). gl-saved prefers Firefox's configured default
 # profile. GL_REDDIT_SAVED_BROWSER selects another browser or profile.
-# For authenticated Reddit downloads with gldl, gl-redditor, or gl-subreddit,
-# sign in to Reddit in Flatpak LibreWolf. These commands use Firefox when
-# that profile is absent. GL_REDDIT_BROWSER selects another browser/profile.
+# For gldl, gl-redditor, or gl-subreddit, sign in to Reddit in the default
+# profile of Firefox or Flatpak LibreWolf. GL_REDDIT_BROWSER overrides selection.
 # Video: best by default, except gldl uses 2nd-best (-1 selects best).
 # -2/-3/-4 prefer lower video ranks; missing ranks fall back to a better one.
 # gl-redditor/gl-subreddit keep the oldest identical media collection examined
@@ -50,33 +49,84 @@ _gl_reddit_url() {
   fi
 }
 
-_gl_reddit_browser() {
+_gl_firefox_browser() {
   emulate -L zsh
-  local flatpak_profile="$HOME/.var/app/io.gitlab.librewolf-community/.librewolf"
-  if [[ -n "${GL_REDDIT_BROWSER:-}" ]]; then
-    print -r -- "$GL_REDDIT_BROWSER"
-  elif [[ -r "$flatpak_profile/profiles.ini" ]]; then
-    print -r -- "firefox:$flatpak_profile"
+  local profile
+  if (( $+functions[_firefox_default_cookie_profile] )) &&
+     profile="$(_firefox_default_cookie_profile)"; then
+    print -r -- "firefox:$profile"
   else
     print -r -- firefox
   fi
 }
 
+_gl_reddit_has_session() {
+  emulate -L zsh
+  local database="$1/cookies.sqlite"
+  [[ -r "$database" ]] && (( $+commands[python3] )) || return 1
+  command python3 - "$database" <<'PY'
+import pathlib
+import sqlite3
+import sys
+import time
+
+# Match the read-only database snapshot gallery-dl uses. Return only whether
+# a non-container Reddit login cookie exists, without retrieving its value.
+uri = pathlib.Path(sys.argv[1]).as_uri() + "?mode=ro&immutable=1"
+now = int(time.time())
+try:
+    with sqlite3.connect(uri, uri=True) as db:
+        (has_session,) = db.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM moz_cookies
+                WHERE host IN ('reddit.com', '.reddit.com', 'www.reddit.com')
+                  AND name = 'reddit_session' AND value <> ''
+                  AND NOT instr(originAttributes, 'userContextId=')
+                  AND CASE WHEN expiry > 100000000000
+                           THEN expiry / 1000 ELSE expiry END > ?
+            )
+        """, (now,)).fetchone()
+except sqlite3.Error:
+    sys.exit(1)
+sys.exit(0 if has_session else 1)
+PY
+}
+
+_gl_reddit_browser() {
+  emulate -L zsh
+  if [[ -n "${GL_REDDIT_BROWSER:-}" ]]; then
+    print -r -- "$GL_REDDIT_BROWSER"
+    return
+  fi
+
+  local firefox="$(_gl_firefox_browser)" librewolf
+  local flatpak_root="$HOME/.var/app/io.gitlab.librewolf-community/.librewolf"
+  if (( $+functions[_mozilla_install_default_profile] )) &&
+     librewolf="$(_mozilla_install_default_profile "$flatpak_root")" &&
+     [[ -r "$librewolf/cookies.sqlite" ]]; then
+    # LibreWolf can have Reddit cookies from a logged-out visit. Prefer it
+    # when signed in, and keep it as the default when neither has a login.
+    if [[ "$firefox" != firefox:* ]] ||
+       ! _gl_reddit_has_session "${firefox#firefox:}" ||
+       _gl_reddit_has_session "$librewolf"; then
+      print -r -- "firefox:$librewolf"
+      return
+    fi
+  fi
+  print -r -- "$firefox"
+}
+
 _gl_reddit_browser_help() {
-  print -r -- 'For authenticated Reddit downloads, sign in to Reddit in Flatpak LibreWolf.'
-  print -r -- 'Uses Firefox if the LibreWolf profile is absent. Set GL_REDDIT_BROWSER to override.'
+  print -r -- 'Sign in to Reddit in the default profile of Firefox or Flatpak LibreWolf.'
+  print -r -- 'Prefers a signed-in profile. Set GL_REDDIT_BROWSER to override.'
 }
 
 _gl_reddit_saved_browser() {
   emulate -L zsh
-  local profile
   if [[ -n "${GL_REDDIT_SAVED_BROWSER:-}" ]]; then
     print -r -- "$GL_REDDIT_SAVED_BROWSER"
-  elif (( $+functions[_firefox_default_cookie_profile] )) &&
-       profile="$(_firefox_default_cookie_profile)"; then
-    print -r -- "firefox:$profile"
   else
-    print -r -- firefox
+    _gl_firefox_browser
   fi
 }
 
@@ -153,7 +203,11 @@ _gl_reddit_report() {
     fi
   fi
 
-  if [[ -f "$log" ]] && grep -Eiq 'cookies?:.*(failed|missing|not found|unable)|no cookies|login required|unauthorized|forbidden|HTTP.*(401|403)|error.*(401|403)' "$log"; then
+  if [[ -f "$log" ]] && grep -Eiq '^\[reddit\]\[error\].*blocked by network security' "$log"; then
+    problem=1
+    auth_hint=1
+    print -u2 -r -- "Reddit blocked the request while using cookies from '$browser'."
+  elif [[ -f "$log" ]] && grep -Eiq 'cookies?:.*(failed|missing|not found|unable)|no cookies|login required|unauthorized|forbidden|HTTP.*(401|403)|error.*(401|403)' "$log"; then
     problem=1
     auth_hint=1
     print -u2 -r -- "Reddit authentication may have failed. Check the Reddit login and cookies for '$browser'."
