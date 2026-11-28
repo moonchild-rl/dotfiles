@@ -1,8 +1,6 @@
 // Input device configuration.
 input {
     focus-follows-mouse max-scroll-amount="0%"
-    //mod-key "Alt"
-    //mod-key-nested "Super"
 }
 
 // Settings that influence how windows are positioned and sized.
@@ -15,11 +13,15 @@ layout {
         proportion 0.66667
         proportion 1.0
     }
-    // You can also customize the heights that "switch-preset-window-height" (Mod+Shift+R) toggles between.
-    // preset-window-heights { }
-
+    preset-window-heights { 
+        proportion 0.33333
+        proportion 0.5
+        proportion 0.66667
+        proportion 1.0
+    }
     // If you leave default-columns-width brackets empty, the windows themselves will decide their initial width.
-    default-column-width { proportion 0.5; }
+    // default-column-width { proportion 0.5; }
+    default-column-width { }
 
     focus-ring {
         width 2
@@ -272,7 +274,7 @@ binds {
     Mod+Shift+P { power-off-monitors; }
 }
 
-// Local DMS shortcut overrides and Alt-Tab appearance.
+// dms and local overrides
 include optional=true "dms/binds.kdl"
 include optional=true "dms/alttab.kdl"
 include optional=true "input.local.kdl"
