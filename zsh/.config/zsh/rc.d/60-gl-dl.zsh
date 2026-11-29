@@ -15,8 +15,8 @@
 # Video: best by default, except gldl uses 2nd-best (-1 selects best).
 # -2/-3/-4 prefer lower video ranks; missing ranks fall back to a better one.
 # gl-redditor/gl-subreddit keep the oldest identical media collection examined
-# this run in each folder, removing repost media and its text sidecar. Galleries
-# stay complete: [abc] and [abc, def] both stay. Reports are stored temporarily.
+# this run in each folder, removing repost media and its text sidecar. Incomplete
+# galleries stay out of duplicate cleanup. Reports are stored temporarily.
 
 _gl_positive_integer() {
   emulate -L zsh
@@ -178,7 +178,7 @@ _gl_reddit_report() {
   [[ "$saved" == yes ]] && browser_setting=GL_REDDIT_SAVED_BROWSER
   local failed="$report/failed-posts.txt" inputs="$report/failed-input-urls.txt"
   local log="$report/gallery-dl.log"
-  local problem=0 auth_hint=0
+  local problem=0
 
   if [[ -s "$report/unsupported-urls.txt" ]]; then
     problem=1
@@ -205,11 +205,9 @@ _gl_reddit_report() {
 
   if [[ -f "$log" ]] && grep -Eiq '^\[reddit\]\[error\].*blocked by network security' "$log"; then
     problem=1
-    auth_hint=1
     print -u2 -r -- "Reddit blocked the request while using cookies from '$browser'."
   elif [[ -f "$log" ]] && grep -Eiq 'cookies?:.*(failed|missing|not found|unable)|no cookies|login required|unauthorized|forbidden|HTTP.*(401|403)|error.*(401|403)' "$log"; then
     problem=1
-    auth_hint=1
     print -u2 -r -- "Reddit authentication may have failed. Check the Reddit login and cookies for '$browser'."
     print -u2 -r -- "Set $browser_setting to select a different browser or profile."
   fi
@@ -223,11 +221,8 @@ _gl_reddit_report() {
   if (( rc != 0 )); then
     problem=1
     print -u2 -r -- "The download run failed with status $rc. See $log"
-    if [[ "$saved" == yes ]] && (( ! auth_hint )); then
-      print -u2 -r -- "Saved posts require a Reddit login. Check cookies for '$browser'."
-    fi
     if [[ -f "$log" ]]; then
-      grep -Ei '\[(error|warning)\]|\[error\]|\[warning\]' "$log" | tail -n 8 >&2
+      grep -Ei '\[(error|warning)\]' "$log" | tail -n 8 >&2
     fi
   elif (( ! problem )); then
     if [[ -f "$log" ]] && grep -qi 'No results for' "$log"; then
@@ -249,7 +244,7 @@ _gl_reddit_report() {
   print -r -- "Reports: $report (temporary; may be cleared by the OS)"
 }
 
-# Run gallery-dl and deduplicate complete media collections after a clean run.
+# Run gallery-dl and deduplicate verified complete media collections.
 # Include external hosts; lock the directory without creating a lock file.
 _gl_reddit_backup() {
   emulate -L zsh
@@ -292,9 +287,10 @@ def backup():
                 return bool(files) and all(describe(f['path'], fresh) == f for f in files)
             except (OSError, ValueError):
                 return False
-        source = "[m.get(k) for m in [(locals().get('crosspost_parent_list') or [locals()])[-1]] for k in ('url', 'gallery_data')]"
+        source = "[m.get(k) for m in [(locals().get('crosspost_parent_list') or [locals()])[-1]] for k in ('url', 'gallery_data', 'is_video')]"
         fields = {'gl_id': '{id}', 'gl_created': '{created_utc}',
-                  'gl_folder': '{_path.realdirectory}', 'gl_source': '\fE ' + source}
+                  'gl_folder': '{_path.realdirectory}', 'gl_source': '\fE ' + source,
+                  'gl_permalink': '{permalink}'}
         inherited = {key: '{_parent[' + key + ']}' for key in fields}
         inherited['gl_sidecar'] = '{_parent[gl_sidecar]}'
         hooks = [
@@ -303,48 +299,110 @@ def backup():
              'filter': "category != 'reddit' and bool(locals().get('_parent'))"},
             {'name': 'metadata', 'event': 'after,skip', 'mode': 'jsonl',
              'directory': str(report), 'filename': 'media.jsonl',
-             'include': ['gl_id', 'gl_created', 'gl_folder', 'gl_source', 'gl_sidecar', '_path']},
+             'include': [*fields, 'gl_sidecar', '_path']},
         ]
         command = sys.argv[3:]
+        log_options = {
+            'path': str(report / 'gallery-dl.log'),
+            'format': '[{name}][{levelname}] {keywords.gl_id:?post=/ /}{message}',
+        }
         command += ['-o', 'extractor.postprocessors=' + json.dumps(hooks),
-                    '-o', 'extractor.parent-metadata=_parent', '--destination', str(root),
-                    '--write-unsupported', str(report / 'unsupported-urls.txt')]
+                    '-o', 'extractor.parent-metadata=_parent',
+                    '-o', 'logfile=' + json.dumps(log_options),
+                    '--destination', str(root)]
         result = subprocess.run(command)
+        if result.returncode < 0 or result.returncode == 130:
+            return 128 - result.returncode if result.returncode < 0 else 130
+
         log = (report / 'gallery-dl.log').read_text(errors='replace')
-        problems = any((report / name).exists() and (report / name).stat().st_size
-                       for name in ('failed-posts.txt', 'failed-input-urls.txt', 'unsupported-urls.txt'))
-        if result.returncode or problems or re.search(r'\[(?:error|warning)\]', log, re.I):
-            print('Media cleanup skipped: downloads reported problems; all files retained.', file=sys.stderr)
-            return result.returncode if result.returncode > 0 else 1
+        failed_report = report / 'failed-posts.txt'
+        failures = failed_report.read_text(errors='replace')
+        failed_ids = set(re.findall(
+            r' \| https://www\.reddit\.com/(?:[^\s|]*/)?comments/([a-z0-9]+)(?:/[^\s]*)?$',
+            failures, re.M))
+
+        # A gallery's declared item count lets us verify it independently. An
+        # external collection has no declared count, so keep it if a problem
+        # is tied to that post or could not be tied to any post.
+        diagnostics = re.findall(
+            r'^\[([^]\n]+)\]\[(error|warning)\] (?:post=([a-z0-9]+) )?(.*)$', log, re.M)
+        failed_inputs = (report / 'failed-input-urls.txt').stat().st_size
+        unsupported = report / 'unsupported-urls.txt'
+        has_unsupported = unsupported.exists() and unsupported.stat().st_size
+        # gallery-dl uses status bit 4 for individual file download failures.
+        uncertain_external = bool(result.returncode & ~4 or has_unsupported
+                                  or (failed_inputs and not result.returncode & 4))
+        uncertain_posts = set()
+        for logger, level, post_id, message in diagnostics:
+            if logger == 'reddit' and level == 'warning' and re.match(r'gallery [a-z0-9]+:', message):
+                # Gallery warnings can also come from posts outside a filter.
+                # The item count and failed-posts report cover selected posts.
+                continue
+            if post_id:
+                uncertain_posts.add(post_id)
+            else:
+                uncertain_external = True
+        problems = bool(result.returncode or failures or failed_inputs or has_unsupported or diagnostics)
+
         media = report / 'media.jsonl'
         posts = {}
         for line in media.read_text().splitlines() if media.exists() else ():
             row = json.loads(line)
             key = (str(pathlib.Path(row['gl_folder']).relative_to(root)), row['gl_id'])
             post = posts.setdefault(key, {'folder': key[0], 'id': key[1],
-                'created': float(row['gl_created']), 'source': row['gl_source'], 'files': {}, 'sidecars': set()})
+                'created': float(row['gl_created']), 'source': row['gl_source'],
+                'permalink': row['gl_permalink'], 'paths': set(), 'sidecars': set()})
             relative = str(pathlib.Path(row['_path']).relative_to(root))
-            post['files'][relative] = describe(relative)
+            post['paths'].add(relative)
             if row.get('gl_sidecar'):
                 post['sidecars'].add(str(pathlib.Path(row['gl_sidecar']).relative_to(root)))
+
+        complete = []
+        retained = set()
+        retained_sidecars = set()
+        protected = 0
         for post in posts.values():
-            # Compare against the declared gallery size, including unavailable
-            # items. Never mistake a partially downloaded gallery for a single.
-            src = post['source']
-            gallery = src[1]
-            expected = len(gallery['items']) if isinstance(gallery, dict) else None
-            if (expected is not None and expected != len(post['files'])) or (not gallery and '/gallery/' in (src[0] or '')):
-                raise ValueError('incomplete gallery; all downloaded files retained')
+            url, gallery, video = post['source']
+            url = url or ''
+            is_gallery = gallery is not None or '/gallery/' in url
+            expected = len(gallery.get('items') or ()) if isinstance(gallery, dict) else None
+            if not is_gallery and (video or url.startswith(('https://i.redd.it/', 'https://preview.redd.it/'))):
+                expected = 1
+            incomplete = (
+                expected is not None and expected != len(post['paths'])
+                or is_gallery and expected is None
+            )
+            preserve = incomplete or post['id'] in failed_ids or (
+                expected is None and (uncertain_external or post['id'] in uncertain_posts)
+            )
+            reason = 'Incomplete gallery or media collection' if incomplete else ''
+            if not preserve:
+                try:
+                    post['files'] = [describe(path) for path in sorted(post['paths'])]
+                except (OSError, ValueError) as exc:
+                    reason = f'Could not verify media for duplicate cleanup ({exc})'
+                    preserve = True
+            if reason:
+                problems = True
+                if post['id'] not in failed_ids:
+                    with failed_report.open('a', encoding='utf-8') as stream:
+                        stream.write(f"{reason} | https://www.reddit.com{post['permalink']}\n")
+            if preserve:
+                retained.update(post['paths'])
+                retained_sidecars.update(post['sidecars'])
+                protected += 1
+                continue
             if not math.isfinite(post['created']):
                 raise ValueError('invalid Reddit timestamp')
-            post['files'] = list(post['files'].values())
+            complete.append(post)
+
         groups = collections.defaultdict(list)
-        for post in posts.values():
+        for post in complete:
+            if post['paths'] & retained or post['sidecars'] & retained_sidecars:
+                continue
             signature = (post['folder'], tuple(sorted((f['size'], f['sha256']) for f in post['files'])))
             groups[signature].append(post)
         pending = {}
-        retained = set()
-        retained_sidecars = set()
         reposts = []
         for group in groups.values():
             group.sort(key=lambda p: (p['created'], p['id']))
@@ -381,7 +439,9 @@ def backup():
                 (root / path).unlink()
                 removed_sidecars += 1
         print(f'Media check: removed {removed} duplicate media file(s) and {removed_sidecars} text sidecar(s).')
-        return 0
+        if protected:
+            print(f'Duplicate cleanup kept {protected} incomplete or unverified post(s).')
+        return result.returncode or int(problems)
     finally:
         os.close(lock)
 
@@ -423,8 +483,12 @@ _gl_reddit_run() {
     *) print -u2 -r -- "Internal error: unknown layout '$layout'"; return 2 ;;
   esac
 
-  # Save text bodies, including captions on media posts; ignore link-only bodies.
-  local text_processor='[{"name":"metadata","event":"post","mode":"custom","filename":"{title[:100]}_{id}_{author}.txt","metadata-path":"gl_sidecar","skip":true,"filter":"bool(re.search(r\"\\w\", re.sub(r\"\\[[^]]*\\]\\(https?://[^)]+\\)|https?://\\S+\", \"\", (selftext or \"\")))) and (selftext or \"\").strip().lower() not in (\"[deleted]\", \"[removed]\")","content-format":"{title}\n\n{selftext}\n\nhttps://www.reddit.com{permalink}\n"}]'
+  # Use the same Stow target as this startup fragment.
+  local zsh_root="${${(%):-%x}:a:h:h:h:h}"
+  local gallery_module="$zsh_root/.local/lib/zsh/gl_reddit_gallery.py"
+  local gallery_processors='{"type":"gl-reddit-gallery"},{"type":"gl-reddit-gallery-name"},{"type":"gl-reddit-gallery-remember"}'
+  # Include source links and omit bodies made up only of Reddit links.
+  local text_processor='{"name":"metadata","event":"post","mode":"custom","filename":"{title[:100]}_{id}_{author}.txt","metadata-path":"gl_sidecar","skip":true,"filter":"bool(locals().get(\"gl_save_body\"))","content-format":"{title}\n\n{selftext}\n\nhttps://www.reddit.com{permalink}\n"}'
 
   local ytdl_module
   ytdl_module="$(_gl_ytdl_module)"
@@ -442,6 +506,7 @@ _gl_reddit_run() {
   fi
 
   local -a download
+  local -x PYTHONDONTWRITEBYTECODE=1
   download=(gallery-dl --config-ignore \
     -o extractor.reddit.api=rest \
     -o extractor.reddit.videos=dash \
@@ -454,13 +519,24 @@ _gl_reddit_run() {
     -o extractor.reddit.parent-directory=true \
     -o extractor.skip=true \
     -o extractor.path-restrict=windows+ \
-    -o 'extractor.reddit.filename={title[:100]}_{id}_{author}{num:?_//>02}.{extension}' \
-    -o "extractor.reddit.postprocessors=$text_processor" \
+    -o 'extractor.reddit.filename={title[:100]}_{id}_{author}{gl_gallery_file_num|num:?_//>02}.{extension}' \
+    -o "extractor.reddit.postprocessors=[$gallery_processors,$text_processor]" \
+    -o postprocessor.gl-reddit-gallery.name=python \
+    -o postprocessor.gl-reddit-gallery.event=post \
+    -o "postprocessor.gl-reddit-gallery.function=${gallery_module}:prepare_post" \
+    -o postprocessor.gl-reddit-gallery-name.name=python \
+    -o postprocessor.gl-reddit-gallery-name.event=prepare \
+    -o "postprocessor.gl-reddit-gallery-name.function=${gallery_module}:name_gallery_item" \
+    -o postprocessor.gl-reddit-gallery-remember.name=python \
+    -o postprocessor.gl-reddit-gallery-remember.event=after \
+    -o "postprocessor.gl-reddit-gallery-remember.function=${gallery_module}:remember_gallery_item" \
+    -o "gl-failed-posts=$report/failed-posts.txt" \
     -o "downloader.ytdl.module=$ytdl_module" \
     "${video_options[@]}" \
     --cookies-from-browser "$browser" \
     --sleep-request 2 \
     --write-log "$report/gallery-dl.log" \
+    --write-unsupported "$report/unsupported-urls.txt" \
     --Print-to-file 'error:{title} | https://www.reddit.com{permalink}' "$report/failed-posts.txt" \
     --error-file "$report/failed-input-urls.txt" \
     "${destination[@]}" "$@")
