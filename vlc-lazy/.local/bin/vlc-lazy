@@ -120,7 +120,7 @@ def vlc_command(config_path):
         # Repeating creates a new input. Keep Qt from activating its window.
         "--qt-auto-raise=0",
         "--extraintf=luaintf", "--lua-intf=vlc_lazy",
-        "--repeat", "--no-loop", "--file-caching=100",
+        "--repeat", "--no-loop", "--file-caching=100", "--image-duration=-1",
         # Lua owns file-navigation keys, including after the playlist is empty.
         "--key-next=", "--key-prev=", "--key-nav-left=", "--key-nav-right=",
         "--key-jump-extrashort=Shift+Left", "--key-jump+extrashort=Shift+Right",
@@ -131,7 +131,10 @@ def vlc_command(config_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", nargs="?", help="Media file or directory")
-    parser.add_argument("--root", help="Ancestor directory to traverse")
+    roots = parser.add_mutually_exclusive_group()
+    roots.add_argument("--root", help="Ancestor directory to traverse")
+    roots.add_argument("--parent", action="store_true",
+                       help="Traverse from the opened file's parent directory")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--next", action="store_true", help="Next media")
     actions.add_argument("--next-folder", action="store_true", help="Skip this subtree")
@@ -141,13 +144,19 @@ def main():
               else "status" if args.status else "open")
     if (action == "open") != bool(args.target):
         parser.error("Supply a target, or one of --next, --next-folder, --status")
-    if args.root and action != "open":
-        parser.error("--root requires a target")
+    if (args.root or args.parent) and action != "open":
+        parser.error("--root and --parent require a target")
     target = root = ""
     if args.target:
         try:
             target = local_path(args.target)
-            root = local_path(args.root) if args.root else (target if target.is_dir() else target.parent)
+            if args.root:
+                root = local_path(args.root)
+            elif target.is_dir():
+                root = target
+            else:
+                cwd = Path.cwd().resolve()
+                root = cwd if not args.parent and cwd in target.parents else target.parent
         except ValueError as error:
             parser.error(str(error))
         if not target.is_file() and not target.is_dir():
@@ -170,7 +179,7 @@ def main():
         if instance and action == "open":
             # A live PID can be a deadlocked VLC after its windows were closed.
             # Ping before reusing it; the version also upgrades older scripts.
-            if request(state, instance, "ping", timeout=0.75) != ("ok", "ready-5"):
+            if request(state, instance, "ping", timeout=0.75) != ("ok", "ready-6"):
                 try:
                     stop_instance(instance)
                 except RuntimeError as error:

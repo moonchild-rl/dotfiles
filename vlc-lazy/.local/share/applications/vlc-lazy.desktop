@@ -2,10 +2,10 @@
 Type=Application
 Name=VLC Lazy
 Comment=Single-instance VLC with lazy folder navigation
-Exec=/home/moon/.local/bin/vlc-lazy %f
+Exec=/home/moon/.local/bin/vlc-lazy --parent %f
 TryExec=vlc
 Icon=vlc
 Terminal=false
 Categories=AudioVideo;Player;
-MimeType=video/mp4;video/x-matroska;video/webm;video/x-msvideo;video/quicktime;video/mpeg;video/x-flv;image/gif;audio/mpeg;audio/flac;audio/ogg;audio/x-wav;
+MimeType=video/mp4;video/x-matroska;video/webm;video/x-msvideo;video/quicktime;video/mpeg;video/x-flv;image/gif;image/jpeg;image/png;image/webp;image/bmp;image/tiff;image/svg+xml;audio/mpeg;audio/flac;audio/ogg;audio/x-wav;
 StartupNotify=false

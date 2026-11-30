@@ -9,15 +9,18 @@ end
 
 local extensions = {}
 for ext in ('mp4 mkv webm avi mov m4v mpg mpeg wmv flv ts mts m2ts ogv ' ..
-            '3gp 3g2 vob gif mp3 m4a aac flac ogg opus wav wma aiff alac ape'):gmatch('%S+') do
+            '3gp 3g2 vob mp3 m4a aac flac ogg opus wav wma aiff alac ape ' ..
+            'gif jpg jpeg jpe jfif png webp bmp tif tiff svg'):gmatch('%S+') do
     extensions[ext] = true
 end
 local root, current_file
+local at_end = false
 local file_cache, dir_cache = {}, {}
 local scans = 0
 local next_uri = 'vlc://pause:86400'
 local previous_uri = 'vlc://pause:86401'
-local next_id, previous_id
+local end_uri = 'vlc://pause:86402'
+local next_id, previous_id, pending_id, stop_id
 local libvlc = vlc.object.libvlc()
 local playlist_object = vlc.object.playlist()
 -- Command-line options are inherited object variables. config.get() reads
@@ -155,21 +158,9 @@ local function before_tree(dir)
     end
 end
 
-local function play(path)
-    if not path then
-        next_id, previous_id = nil, nil
-        -- Stop and remove the navigation items. Leaving a repeated pause item
-        -- here lets native Next wrap to the last real file or load forever.
-        vlc.playlist.clear()
-        message('No more media')
-        return
-    end
-    current_file = path
-    local current_uri = vlc.strings.make_uri(path)
+local function select_item(uri, options, name)
+    local center = {path = uri, options = options, name = name}
     next_id, previous_id = nil, nil
-    local options = {}
-    -- VLC 3 otherwise treats animated GIFs as still images on older builds.
-    if path:lower():match('%.gif$') then options = {'demux=avformat'} end
     vlc.playlist.repeat_('on')
     vlc.playlist.loop('off')
     vlc.playlist.clear()
@@ -177,7 +168,7 @@ local function play(path)
     -- folders. Queue everything without autoplay, then select the real media.
     vlc.playlist.enqueue({
         {path = previous_uri, name = 'Previous media (vlc-lazy)'},
-        {path = current_uri, options = options},
+        center,
         {path = next_uri, name = 'Next media (vlc-lazy)'}
     })
     local media_id
@@ -185,14 +176,44 @@ local function play(path)
     for _, item in ipairs(playlist.children or {}) do
         if item.path == next_uri then next_id = item.id end
         if item.path == previous_uri then previous_id = item.id end
-        if item.path == current_uri then media_id = item.id end
+        if item.path == uri then media_id = item.id end
     end
-    assert(media_id, 'Unable to queue media: ' .. path)
-    vlc.playlist.gotoitem(media_id)
+    assert(media_id, 'Unable to queue media: ' .. uri)
+    pending_id = media_id
+    return media_id
+end
+
+local function play(path)
+    stop_id = nil
+    if not path then
+        at_end = current_file ~= nil
+        if at_end then
+            -- Stop on a silent item between the two navigation markers so
+            -- both native toolbar buttons still have somewhere to go.
+            stop_id = select_item(end_uri, {}, 'End of media (vlc-lazy)')
+        else
+            next_id, previous_id, pending_id = nil, nil, nil
+            vlc.playlist.clear()
+        end
+        message('No more media')
+        return
+    end
+    at_end = false
+    current_file = path
+    local options = {}
+    -- VLC 3 otherwise treats animated GIFs as still images on older builds.
+    if path:lower():match('%.gif$') then options = {'demux=avformat'} end
+    select_item(vlc.strings.make_uri(path), options)
 end
 
 local function previous_file()
     if not current_file then return end
+    if at_end then
+        local info = stat(current_file)
+        if info and info.type == 'file' then return play(current_file) end
+        file_cache, dir_cache = {}, {}
+        return play(last_in_tree(root, 0))
+    end
     local dir = parent(current_file)
     local files = entries(dir, true)
     for i, entry in ipairs(files) do
@@ -213,6 +234,10 @@ end
 
 local function next_file()
     if not current_file then return end
+    if at_end then
+        file_cache, dir_cache = {}, {}
+        return play(first_in_tree(root, 0))
+    end
     local dir = parent(current_file)
     local files = entries(dir, true)
     for i, entry in ipairs(files) do
@@ -240,6 +265,7 @@ local function open(path, chosen_root)
     file_cache, dir_cache, scans = {}, {}, 0
     root = chosen_root
     current_file = nil
+    at_end = false
     if info.type == 'dir' then
         play(first_in_tree(path, 0))
     else
@@ -250,13 +276,14 @@ end
 local function handle(action, path, chosen_root)
     if action == 'ping' then
         if not gui_ready() then error('The VLC window is closing') end
-        return 'ready-5'
+        return 'ready-6'
     elseif action == 'open' then open(path, chosen_root)
     elseif action == 'next' then next_file()
     elseif action == 'next-folder' then next_folder()
     elseif action == 'status' then
+        local playback = stop_id and 'stopping' or pending_id and 'switching' or vlc.playlist.status()
         return 'file=' .. (current_file or '') .. '\nroot=' .. (root or '') ..
-               '\nstate=' .. vlc.playlist.status() .. '\nscans=' .. scans
+               '\nstate=' .. playback .. '\nscans=' .. scans
     else error('Unknown request: ' .. action) end
     return ''
 end
@@ -305,7 +332,16 @@ while true do
     -- Match the current playlist's unique marker IDs. Check every tick:
     -- VLC can still report a stale current ID while replacement is queued.
     local id = vlc.playlist.current()
-    if next_id and id == next_id then
+    if pending_id then
+        -- Let VLC finish clearing the old input before requesting playback.
+        if vlc.playlist.status() == 'stopped' and not vlc.object.input() then
+            vlc.playlist.gotoitem(pending_id)
+            pending_id = nil
+        end
+    elseif stop_id and id == stop_id then
+        stop_id = nil
+        vlc.playlist.stop()
+    elseif next_id and id == next_id then
         next_file()
     elseif previous_id and id == previous_id then
         previous_file()

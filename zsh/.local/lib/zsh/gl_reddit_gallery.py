@@ -72,6 +72,9 @@ def cdn_url(session, media_id):
 
 def prepare_post(post):
     post["gl_save_body"] = has_backup_body(post.get("selftext"))
+    if post.get("permalink"):
+        # Child extractors receive shallow copies of the parent metadata.
+        post["gl_external_count"] = [0]
     source = (post.get("crosspost_parent_list") or [post])[-1]
     url = source.get("url") or ""
     if url.startswith(("https://i.redd.it/", "https://preview.redd.it/")):
@@ -237,6 +240,19 @@ def remember_gallery_item(item):
     if not media_id:
         return
     tag_file(item["_path"].realpath, media_id)
+
+
+def name_external_item(item):
+    parent = item.get("_parent")
+    while parent and "gl_external_count" not in parent:
+        parent = parent.get("_parent")
+    if not parent:
+        return
+
+    counter = parent["gl_external_count"]
+    counter[0] += 1
+    item["gl_external_post"] = parent
+    item["gl_external_num"] = counter[0] if counter[0] > 1 or item.get("num") == 1 else 0
 
 
 def record_failure(post, reason):

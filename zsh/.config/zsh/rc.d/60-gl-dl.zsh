@@ -12,7 +12,7 @@
 # profile. GL_REDDIT_SAVED_BROWSER selects another browser or profile.
 # For gldl, gl-redditor, or gl-subreddit, sign in to Reddit in the default
 # profile of Firefox or Flatpak LibreWolf. GL_REDDIT_BROWSER overrides selection.
-# Video: best by default, except gldl uses 2nd-best (-1 selects best).
+# Video: best for bulk backups, compact for gldl (-1 selects best).
 # -2/-3/-4 prefer lower video ranks; missing ranks fall back to a better one.
 # gl-redditor/gl-subreddit keep the oldest identical media collection examined
 # this run in each folder, removing repost media and its text sidecar. Incomplete
@@ -307,7 +307,6 @@ def backup():
             'format': '[{name}][{levelname}] {keywords.gl_id:?post=/ /}{message}',
         }
         command += ['-o', 'extractor.postprocessors=' + json.dumps(hooks),
-                    '-o', 'extractor.parent-metadata=_parent',
                     '-o', 'logfile=' + json.dumps(log_options),
                     '--destination', str(root)]
         result = subprocess.run(command)
@@ -460,8 +459,34 @@ except KeyboardInterrupt:
 PY
 }
 
+# Append video options to the caller's download command via reply.
+_gl_video_options() {
+  emulate -L zsh
+  local rank="$1" format='bv*+ba/b' sort='[]'
+  local redgifs='["hd","sd","gif"]'
+  if [[ "$rank" != 1 ]]; then
+    redgifs='["sd","hd","gif"]'
+  fi
+  case "$rank" in
+    compact)
+      sort='["--format-sort-reset","--format-sort-force","-S","res:720,ext:mp4:m4a,+size,+br"]' ;;
+    2|3|4)
+      # Fall back through better video ranks, then allow video-only/combined files.
+      local -a formats
+      local integer level
+      for (( level=rank; level>=2; level-- )); do formats+=("bv.$level+ba"); done
+      formats+=(bv+ba)
+      for (( level=rank; level>=2; level-- )); do formats+=("bv.$level"); done
+      formats+=(bv b)
+      format="${(j:/:)formats}" ;;
+  esac
+  reply=(-o "extractor.redgifs.format=$redgifs"
+         -o "downloader.ytdl.format=$format" -o "extractor.ytdl.format=$format"
+         -o "downloader.ytdl.cmdline-args=$sort" -o "extractor.ytdl.cmdline-args=$sort"
+         -o 'extractor.extension-map={"m4v":"mp4","jpeg":"jpg","jpe":"jpg","jfif":"jpg","jif":"jpg","jfi":"jpg","html":"htm"}')
+}
+
 # Internal Reddit downloader. OUT is a folder; LAYOUT is flat, subreddit, or author.
-# VIDEO_RANK is 1 (best, gallery-dl default) or 2-4 (yt-dlp-ranked video-only stream).
 _gl_reddit_run() {
   emulate -L zsh
   local out="$1" layout="$2" report="$3" video_rank="$4" browser="$5"
@@ -472,7 +497,7 @@ _gl_reddit_run() {
     shift
   fi
   case "$video_rank" in
-    1|2|3|4) ;;
+    compact|1|2|3|4) ;;
     *) print -u2 -r -- "Internal error: unknown video rank '$video_rank'"; return 2 ;;
   esac
   local -a destination
@@ -492,18 +517,8 @@ _gl_reddit_run() {
 
   local ytdl_module
   ytdl_module="$(_gl_ytdl_module)"
-  local -a video_options
-  if (( video_rank > 1 )); then
-    # Prefer the requested video-only rank with the best audio. If unavailable,
-    # fall back through better video ranks, then allow video-only/combined files.
-    local -a formats
-    local integer level
-    for (( level=video_rank; level>=2; level-- )); do formats+=("bv.$level+ba"); done
-    formats+=(bv+ba)
-    for (( level=video_rank; level>=2; level-- )); do formats+=("bv.$level"); done
-    formats+=(bv b)
-    video_options=(-o "downloader.ytdl.format=${(j:/:)formats}")
-  fi
+  local -a reply
+  _gl_video_options "$video_rank"
 
   local -a download
   local -x PYTHONDONTWRITEBYTECODE=1
@@ -517,10 +532,17 @@ _gl_reddit_run() {
     -o extractor.reddit.selftext=false \
     -o extractor.reddit.previews=true \
     -o extractor.reddit.parent-directory=true \
+    -o extractor.parent-metadata=_parent \
     -o extractor.skip=true \
     -o extractor.path-restrict=windows+ \
+    -o 'extractor.filename={"bool(locals().get(\"gl_external_post\"))":"{gl_external_post[title][:100]}_{gl_external_post[id]}_{gl_external_post[author]}{gl_external_num:?_//>02}.{extension}"}' \
     -o 'extractor.reddit.filename={title[:100]}_{id}_{author}{gl_gallery_file_num|num:?_//>02}.{extension}' \
     -o "extractor.reddit.postprocessors=[$gallery_processors,$text_processor]" \
+    --postprocessor gl-reddit-external-name \
+    -o postprocessor.gl-reddit-external-name.name=python \
+    -o postprocessor.gl-reddit-external-name.event=prepare \
+    -o 'postprocessor.gl-reddit-external-name.filter=category != "reddit"' \
+    -o "postprocessor.gl-reddit-external-name.function=${gallery_module}:name_external_item" \
     -o postprocessor.gl-reddit-gallery.name=python \
     -o postprocessor.gl-reddit-gallery.event=post \
     -o "postprocessor.gl-reddit-gallery.function=${gallery_module}:prepare_post" \
@@ -532,12 +554,12 @@ _gl_reddit_run() {
     -o "postprocessor.gl-reddit-gallery-remember.function=${gallery_module}:remember_gallery_item" \
     -o "gl-failed-posts=$report/failed-posts.txt" \
     -o "downloader.ytdl.module=$ytdl_module" \
-    "${video_options[@]}" \
+    "${reply[@]}" \
     --cookies-from-browser "$browser" \
     --sleep-request 2 \
     --write-log "$report/gallery-dl.log" \
     --write-unsupported "$report/unsupported-urls.txt" \
-    --Print-to-file 'error:{title} | https://www.reddit.com{permalink}' "$report/failed-posts.txt" \
+    --Print-to-file 'error:{gl_external_post[title]|title} | https://www.reddit.com{gl_external_post[permalink]|permalink}' "$report/failed-posts.txt" \
     --error-file "$report/failed-input-urls.txt" \
     "${destination[@]}" "$@")
   if [[ "$deduplicate" == yes ]]; then
@@ -552,12 +574,12 @@ gldl() {
   emulate -L zsh
   if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
     print -r -- 'Usage: gldl [-1|-2|-3|-4] URL|POST_ID [...]'
-    print -r -- 'Download here. Reddit video: 2nd-best by default; -1 selects best.'
+    print -r -- 'Download here. Prefer compact video (up to 720p when available); -1 selects best.'
     _gl_reddit_browser_help
     print -r -- 'Examples: gldl abc123    gldl -1 "https://www.reddit.com/r/linux/comments/abc123/"'
     return 0
   fi
-  local src video_rank=2 video_flag=''
+  local src video_rank=compact video_flag=''
   local -a inputs
   for src in "$@"; do
     case "$src" in
@@ -595,21 +617,21 @@ gldl() {
     report="$(_gl_reddit_start gldl)" || { print -u2 -r -- 'gldl: cannot create temporary report directory.'; return 1; }
     local video_label
     case "$video_rank" in
+      compact) video_label='compact' ;;
       1) video_label='best' ;;
       2) video_label='2nd-best' ;;
       3) video_label='3rd-best' ;;
       4) video_label='4th-best' ;;
     esac
-    print -r -- "gldl: Reddit video preference: $video_label (rank $video_rank; falls back if unavailable)."
+    print -r -- "gldl: Video preference: $video_label (falls back if unavailable)."
     _gl_reddit_run "$PWD" flat "$report" "$video_rank" "$browser" "${reddit[@]}" || rc=$?
     _gl_reddit_report "$report" "$rc" no "$browser" || err=1
-  elif [[ -n "$video_flag" ]]; then
-    _gl_error gldl 'video quality flags apply only to Reddit posts'
-    return 2
   fi
   if (( ${#other[@]} )); then
     # Keep the normal config for other websites, but ignore its shared archive.
-    command gallery-dl -D "$PWD" -o extractor.archive=null "${other[@]}" || {
+    local -a reply
+    _gl_video_options "$video_rank"
+    command gallery-dl -D "$PWD" -o extractor.archive=null "${reply[@]}" "${other[@]}" || {
       print -u2 -r -- 'gldl: some downloads failed (see gallery-dl output).'
       err=1
     }
