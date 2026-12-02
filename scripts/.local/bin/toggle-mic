@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -e
+
+SOURCE="@DEFAULT_AUDIO_SOURCE@"
+ID_FILE="$XDG_RUNTIME_DIR/toggle-mic.id"
+
+# Prevent overlapping executions
+exec 9>"$XDG_RUNTIME_DIR/toggle-mic.lock"
+flock 9
+
+# Toggle microphone
+wpctl set-mute "$SOURCE" toggle
+
+# Determine current state
+if wpctl get-volume "$SOURCE" | grep -q MUTED; then
+    MESSAGE="Microphone muted"
+    ICON="microphone-sensitivity-muted"
+else
+    MESSAGE="Microphone unmuted"
+    ICON="microphone-sensitivity-high"
+fi
+
+# Display short notification
+notify-send \
+    --app-name=toggle-mic \
+    --expire-time=800 \
+    --transient \
+    --replace-id="$(cat "$ID_FILE" 2>/dev/null || echo 0)" \
+    --print-id \
+    --hint=boolean:suppress-sound:true \
+    --icon="$ICON" \
+    "$MESSAGE" > "$ID_FILE"
+
+# Play feedback sound
+canberra-gtk-play -i audio-volume-change 9>&- &

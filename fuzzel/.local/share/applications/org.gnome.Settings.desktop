@@ -1,0 +1,9 @@
+# Override the default GNOME Settings desktop entry to allow launching it under niri.
+[Desktop Entry]
+Name=GNOME Settings
+Comment=Open GNOME Settings in niri
+Exec=env XDG_CURRENT_DESKTOP=gnome gnome-control-center
+Icon=org.gnome.Settings
+Terminal=false
+Type=Application
+Categories=Settings;
