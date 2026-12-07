@@ -94,11 +94,6 @@ binds {
     spawn "~/.local/bin/download-current-post";
     }
 
-    // Mute toggle
-    Pause repeat=false {
-        spawn-sh "exec $HOME/.local/bin/toggle-mic";
-    }
-
     // DMS shortcuts for installations that use the packaged systemd service.
     Mod+Alt+L hotkey-overlay-title="Lock Screen" { spawn "dms" "ipc" "call" "lock" "lock"; }
     Mod+Comma hotkey-overlay-title="Settings" { spawn "dms" "ipc" "call" "settings" "focusOrToggle"; }
@@ -281,3 +276,4 @@ include optional=true "dms/alttab.kdl"
 include optional=true "dms/wpblur.kdl"
 include optional=true "input.local.kdl"
 include optional=true "outputs.local.kdl"
+include optional=true "binds.local.kdl"

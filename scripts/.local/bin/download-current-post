@@ -152,6 +152,86 @@ copy_current_browser_url() {
     fi
 }
 
+gallery_cookie_source() {
+    python3 - "$@" <<'PY'
+import configparser
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import time
+
+
+def default_profile(root):
+    profiles = configparser.ConfigParser(interpolation=None)
+    if not profiles.read(root / "profiles.ini", encoding="utf-8"):
+        return None
+
+    # Prefer the installation's default over another profile, such as YouTube.
+    for section in profiles.sections():
+        if section.startswith("Install") and (path := profiles[section].get("Default")):
+            return root / path
+    for section in profiles.sections():
+        if section.startswith("Profile") and profiles[section].get("Default") == "1":
+            if path := profiles[section].get("Path"):
+                return root / path
+    return None
+
+
+def has_session(database, domain, name):
+    # Match gallery-dl's read-only SQLite access and default container selection.
+    uri = database.as_uri() + "?mode=ro&immutable=1"
+    try:
+        with sqlite3.connect(uri, uri=True) as db:
+            return db.execute("""
+                SELECT EXISTS (
+                    SELECT 1 FROM moz_cookies
+                    WHERE host IN (?, ?) AND name = ? AND value <> ''
+                      AND NOT instr(originAttributes, 'userContextId=')
+                      AND CASE WHEN expiry > 100000000000
+                               THEN expiry / 1000 ELSE expiry END > ?
+                )
+                """, (domain, "." + domain, name, int(time.time()))).fetchone()[0]
+    except sqlite3.Error:
+        return False
+
+
+domain, cookie_name = sys.argv[1:]
+home = Path.home()
+config_home = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+flatpak = home / ".var/app"
+roots = (
+    flatpak / "io.gitlab.librewolf-community/.librewolf",
+    config_home / "mozilla/firefox",
+    home / ".mozilla/firefox",
+    flatpak / "org.mozilla.firefox/config/mozilla/firefox",
+    flatpak / "org.mozilla.firefox/.mozilla/firefox",
+    home / "snap/firefox/common/.mozilla/firefox",
+)
+
+fallback = None
+for root in roots:
+    try:
+        profile = default_profile(root)
+    except (configparser.Error, OSError, UnicodeError):
+        continue
+    if profile is None:
+        continue
+    database = profile / "cookies.sqlite"
+    if not os.access(database, os.R_OK):
+        continue
+    source = ["firefox", str(profile), None, None, "." + domain]
+    if has_session(database, domain, cookie_name):
+        print(json.dumps(source))
+        break
+    if fallback is None:
+        fallback = source
+else:
+    print(json.dumps(fallback))
+PY
+}
+
 install -d -m 700 "$state_dir" "$runtime_dir" "$download_root"
 
 # Optional explicit URL:
@@ -282,7 +362,33 @@ case "$url" in
             exit 1
         fi
 
-        if gallery-dl -c "$config" -d "$download_root" -- "$url" >"$log_file" 2>&1; then
+        cookie_args=()
+        host="${url#*://}"
+        host="${host%%/*}"
+        host="${host,,}"
+        host="${host#www.}"
+        host="${host#mobile.}"
+        case "$host" in
+            x.com|twitter.com|fxtwitter.com|vxtwitter.com|fixx.com|fixupx.com|vx.com)
+                cookie_args=(twitter x.com auth_token)
+                ;;
+            instagram.com)
+                cookie_args=(instagram instagram.com sessionid)
+                ;;
+        esac
+
+        if (( ${#cookie_args[@]} )); then
+            require python3 || exit $?
+            if cookie_source="$(gallery_cookie_source "${cookie_args[@]:1}" 2>>"$log_file")"; then
+                # The regular gallery-dl config sets cookies per extractor.
+                cookie_args=(-o "extractor.${cookie_args[0]}.cookies=$cookie_source")
+            else
+                cookie_args=()
+                printf 'Could not select browser cookies; using gallery-dl configuration.\n' >>"$log_file"
+            fi
+        fi
+
+        if gallery-dl -c "$config" -d "$download_root" "${cookie_args[@]}" -- "$url" >>"$log_file" 2>&1; then
             success=true
         else
             success=false

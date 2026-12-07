@@ -1,0 +1,5 @@
+binds {
+    Mod+Alt+Home repeat=false hotkey-overlay-title="Toggle microphone mute" {
+        spawn-sh "exec $HOME/.local/bin/toggle-mic";
+    }
+}
