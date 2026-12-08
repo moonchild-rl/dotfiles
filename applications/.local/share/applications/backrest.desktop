@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Backrest Web UI
+Comment=Open the local backup dashboard
+TryExec=backrest
+Exec=xdg-open http://127.0.0.1:9898/
+Icon=drive-harddisk
+Terminal=false
+Categories=Utility;Archiving;
