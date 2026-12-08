@@ -84,10 +84,10 @@ binds {
     // Application shortcuts.
     Mod+Return hotkey-overlay-title="Open a Terminal: kitty" { spawn "kitty"; }
     Mod+D hotkey-overlay-title="Run an Application: fuzzel" { spawn "fuzzel"; }
-    Mod+W { spawn "firefox"; }
-    Mod+E { spawn "nautilus" "--new-window"; }
-    Mod+Y { spawn "firefox" "-P" "youtube"; }
-    Mod+P { spawn "flatpak" "run" "io.gitlab.librewolf-community"; }
+    Mod+E hotkey-overlay-title="Open Files" { spawn "nautilus" "--new-window"; }
+    Mod+W hotkey-overlay-title="Open Browser: Firefox (default)" { spawn "firefox"; }
+    Mod+Y hotkey-overlay-title="Open Browser: Firefox (youtube)" { spawn "firefox" "-P" "youtube"; }
+    Mod+P hotkey-overlay-title="Open Browser: LibreWolf" { spawn "flatpak" "run" "io.gitlab.librewolf-community"; }
     
     // Invoke downloader script
     Mod+Shift+D repeat=false hotkey-overlay-title="Download current post" {

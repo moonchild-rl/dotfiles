@@ -1,5 +1,9 @@
 binds {
-    Mod+Alt+Home repeat=false hotkey-overlay-title="Toggle microphone mute" {
+    // Toggle Mute
+    // Keychron Q8 configured via VIA to send Pause on fn+B (both sides)
+    Pause repeat=false allow-inhibiting=false hotkey-overlay-title="Toggle microphone mute" {
         spawn-sh "exec $HOME/.local/bin/toggle-mic";
     }
+    // German Mod+? with question mark being on the ß key 
+    Mod+Shift+ssharp { show-hotkey-overlay; }
 }
