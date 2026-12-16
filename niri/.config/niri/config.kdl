@@ -51,18 +51,6 @@ window-rule {
     open-floating true
 }
 
-window-rule {
-    match app-id=r#"firefox$"#
-    exclude title="^Picture-in-Picture$"
-    open-maximized-to-edges true
-}
-
-window-rule {
-    match app-id=r#"librewolf$"#
-    exclude title="^Picture-in-Picture$"
-    open-maximized-to-edges true
-}
-
 environment {
   XDG_CURRENT_DESKTOP "niri"
   QT_QPA_PLATFORM "wayland"
