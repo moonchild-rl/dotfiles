@@ -40,11 +40,8 @@ def workspace_columns(workspace_id):
     return columns
 
 
-def main_output_width():
-    output = request("Outputs")["Outputs"].get(MAIN_OUTPUT)
-    if output and output["logical"]:
-        return output["logical"]["width"]
-    return 0
+def main_output_geometry():
+    return request("Outputs")["Outputs"].get(MAIN_OUTPUT, {}).get("logical")
 
 
 def normal_width(window, output_width):
@@ -55,13 +52,34 @@ def normal_width(window, output_width):
     return 0
 
 
+def maximized_to_edges(window, output):
+    layout = window["layout"]
+    width, height = layout["tile_size"]
+    # Niri 26.04 reports geometry only. On DP-2, maximizing to edges fills
+    # the width and leaves room for the bar. Fullscreen covers the bar too.
+    return (layout["pos_in_scrolling_layout"] is not None
+            and width == output["width"] and 0 < height < output["height"])
+
+
 def read_widths(path):
     try:
         widths = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(widths, dict):
             raise ValueError("expected a JSON object")
-        return {app: width for app, width in widths.items()
-                if type(width) in (int, float) and 0 < width < 1}
+        layouts = {}
+        for app, entry in widths.items():
+            if isinstance(entry, dict):
+                proportion = entry.get("proportion")
+                maximized = entry.get("maximized") is True
+            else:
+                # Older files stored a proportion directly for each app.
+                proportion = entry
+                maximized = False
+            if type(proportion) not in (int, float) or not 0 < proportion < 1:
+                proportion = None
+            if proportion is not None or maximized:
+                layouts[app] = {"proportion": proportion, "maximized": maximized}
+        return layouts
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as error:
@@ -75,7 +93,7 @@ class DesktopLayout:
         self.widths = read_widths(path)
         self.windows = {}
         self.workspace_outputs = {}
-        self.pending_widths = {}
+        self.pending_restores = {}
 
     def opened(self, window):
         workspace_id = window["workspace_id"]
@@ -94,39 +112,67 @@ class DesktopLayout:
                 if len(columns.get(column - 1, [])) == 1:
                     request({"Action": {"ConsumeOrExpelWindowLeft": {"id": window_id}}})
             else:
-                output_width = main_output_width()
-                width = normal_width(tiles[0], output_width)
-                target = max(1, round(remembered * output_width))
-                if width and width != target:
-                    request({"Action": {"SetWindowWidth": {
-                        "id": window_id, "change": {"SetFixed": target},
-                    }}})
-                    # A window closed before its resize arrives must not save the fallback over it.
-                    self.pending_widths[window_id] = width
+                self.restore(tiles[0], remembered)
             return
+
+    def restore(self, window, remembered):
+        output = main_output_geometry()
+        if not output:
+            return
+        width = normal_width(window, output["width"])
+        if not width:
+            # The maximize action toggles, so leave a window that already fills the width alone.
+            return
+
+        window_id = window["id"]
+        proportion = remembered["proportion"]
+        if proportion is not None:
+            target = max(1, round(proportion * output["width"]))
+            if width != target:
+                request({"Action": {"SetWindowWidth": {
+                    "id": window_id, "change": {"SetFixed": target},
+                }}})
+                self.pending_restores[window_id] = {"initial_width": width}
+        if remembered["maximized"]:
+            request({"Action": {"MaximizeWindowToEdges": {"id": window_id}}})
+            self.pending_restores[window_id] = {"edges_width": output["width"]}
 
     def update_layout(self, window_id, layout):
         self.windows[window_id]["layout"] = layout
-        if window_id in self.pending_widths and layout["window_size"][0] != self.pending_widths[window_id]:
-            self.pending_widths.pop(window_id)
+        pending = self.pending_restores.get(window_id)
+        if pending is None:
+            return
+        if "edges_width" in pending:
+            restored = layout["tile_size"][0] == pending["edges_width"]
+        else:
+            restored = layout["window_size"][0] != pending["initial_width"]
+        if restored:
+            self.pending_restores.pop(window_id)
 
     def closed(self, window_id):
         window = self.windows.pop(window_id, None)
-        if self.pending_widths.pop(window_id, None) is not None or not window:
+        # A window closed before the restore arrives must not overwrite its saved layout.
+        if self.pending_restores.pop(window_id, None) is not None or not window:
             return
         app_id = window["app_id"]
         if not app_id or self.workspace_outputs.get(window["workspace_id"]) != MAIN_OUTPUT:
             return
 
-        output_width = main_output_width()
-        width = normal_width(window, output_width)
-        if not width:
+        output = main_output_geometry()
+        if not output:
             return
-        proportion = width / output_width
-        if self.widths.get(app_id) == proportion:
+        width = normal_width(window, output["width"])
+        previous = self.widths.get(app_id, {})
+        if width:
+            remembered = {"proportion": width / output["width"], "maximized": False}
+        elif maximized_to_edges(window, output):
+            remembered = {"proportion": previous.get("proportion"), "maximized": True}
+        else:
+            return
+        if previous == remembered:
             return
 
-        widths = self.widths | {app_id: proportion}
+        widths = self.widths | {app_id: remembered}
         temporary = self.path.with_suffix(".tmp")
         try:
             temporary.write_text(json.dumps(widths, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -145,8 +191,8 @@ class DesktopLayout:
                 } | {w["id"]: w["output"] for w in workspaces}
             case {"WindowsChanged": {"windows": windows}}:
                 self.windows = {w["id"]: w for w in windows}
-                self.pending_widths = {
-                    key: width for key, width in self.pending_widths.items() if key in self.windows
+                self.pending_restores = {
+                    key: pending for key, pending in self.pending_restores.items() if key in self.windows
                 }
             case {"WindowOpenedOrChanged": {"window": window}}:
                 window_id = window["id"]
