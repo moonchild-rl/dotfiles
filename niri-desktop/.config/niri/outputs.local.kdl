@@ -26,3 +26,6 @@ output "HDMI-A-2" {
     off
 }
 
+
+// Run Script that makes the second window opened on vertical monitor be incorporated into first window's column
+spawn-sh-at-startup "exec python3 \"$HOME/.local/bin/niri-stack-portrait.py\""
