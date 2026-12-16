@@ -63,12 +63,6 @@ window-rule {
     open-maximized-to-edges true
 }
 
-// Nautilus opens slightly too wide if default-column-width is left empty
-window-rule {
-    match app-id=r#"^org\.gnome\.Nautilus$"#
-    default-column-width { proportion 0.5; }
-}
-
 environment {
   XDG_CURRENT_DESKTOP "niri"
   QT_QPA_PLATFORM "wayland"
@@ -120,14 +114,14 @@ binds {
     Mod+A repeat=false { toggle-overview; }
     Mod+Q repeat=false { close-window; }
 
-    Mod+Left  { focus-column-left; }
+    Mod+Left  { focus-column-or-monitor-left; }
     Mod+Down  { focus-window-or-workspace-down; }
     Mod+Up    { focus-window-or-workspace-up; }
-    Mod+Right { focus-column-right; }
-    Mod+H     { focus-column-left; } // Would love a focus-column-or-monitor-left option
+    Mod+Right { focus-column-or-monitor-right; }
+    Mod+H     { focus-column-or-monitor-left; }
     Mod+J     { focus-window-or-workspace-down; }
     Mod+K     { focus-window-or-workspace-up; }
-    Mod+L     { focus-column-right; }
+    Mod+L     { focus-column-or-monitor-right; }
 
     Mod+Shift+Left  { move-column-left-or-to-monitor-left; }
     Mod+Shift+Down  { move-window-down-or-to-workspace-down; }

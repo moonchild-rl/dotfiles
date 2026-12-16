@@ -4,6 +4,10 @@ output "DP-2" {
         off
     }
     focus-at-startup
+
+    layout {
+        default-column-width { proportion 0.5; }
+    }
 }
 // Second Monitor
 output "HDMI-A-1" {
