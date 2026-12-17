@@ -2,6 +2,9 @@
 model = "gpt-6.2-sol"
 model_reasoning_effort = "xhigh"
 
+# Automatically review approval requests.
+approvals_reviewer = "auto_review"
+
 # Default permissions
 default_permissions = "protected-workspace"
 
@@ -103,4 +106,4 @@ NODE_REPL_LAZY_TRUSTED_WORKER = "0"
 # Desktop application
 [desktop]
 appearanceTheme = "dark"
-conversationDetailMode = "STEPS_PROSE"
+conversationDetailMode = "STEPS_COMMANDS"
