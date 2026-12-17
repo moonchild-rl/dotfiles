@@ -6,4 +6,6 @@ binds {
     }
     // German Mod+? with question mark being on the ß key 
     Mod+Shift+ssharp { show-hotkey-overlay; }
+    // Screenshot
+    Mod+Shift+S { screenshot; }
 }
