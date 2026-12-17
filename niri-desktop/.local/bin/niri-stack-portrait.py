@@ -8,6 +8,8 @@ from pathlib import Path
 
 MAIN_OUTPUT = "DP-2"
 PORTRAIT_OUTPUT = "HDMI-A-1"
+# DP-2 uses the shared Niri layout's 2 px gaps and has no horizontal struts.
+MAIN_GAP = 2
 
 
 @contextmanager
@@ -42,6 +44,45 @@ def workspace_columns(workspace_id):
 
 def main_output_geometry():
     return request("Outputs")["Outputs"].get(MAIN_OUTPUT, {}).get("logical")
+
+
+def fit_right_edge(columns, output_width, restored=None):
+    if len(columns) < 2:
+        return
+    rightmost = max(columns)
+    focused = next((window for window in columns[rightmost] if window["is_focused"]), None)
+    if focused is None:
+        return
+
+    widths = {column: max(window["layout"]["tile_size"][0] for window in tiles)
+              for column, tiles in columns.items()}
+    if widths[rightmost] >= output_width:
+        return
+
+    # Focus far enough to the left that focusing right again brings the rightmost
+    # column to the screen edge. If it all fits, the first column can bring it all back.
+    right_padding = min(MAIN_GAP, (output_width - widths[rightmost]) / 2)
+    span = widths[rightmost] + right_padding
+    for column in sorted(widths, reverse=True)[1:]:
+        span += MAIN_GAP + widths[column]
+        left_padding = min(MAIN_GAP, max(0, (output_width - widths[column]) / 2))
+        covered = span + left_padding
+        if covered >= output_width:
+            break
+    else:
+        if restored is None:
+            return
+        window_id, initial_tile_width = restored
+        resized_column = next((index for index, tiles in columns.items()
+                               if any(window["id"] == window_id for window in tiles)), None)
+        if resized_column is None:
+            return
+        initial_covered = covered + initial_tile_width - widths[resized_column]
+        if initial_covered <= output_width:
+            return
+
+    request({"Action": {"FocusColumn": {"index": column}}})
+    request({"Action": {"FocusWindow": {"id": focused["id"]}}})
 
 
 def normal_width(window, output_width):
@@ -100,8 +141,7 @@ class DesktopLayout:
         output = self.workspace_outputs.get(workspace_id)
         window_id = window["id"]
         remembered = self.widths.get(window["app_id"])
-        if window["is_floating"] or not (output == PORTRAIT_OUTPUT or
-                                         (output == MAIN_OUTPUT and remembered is not None)):
+        if window["is_floating"] or output not in (MAIN_OUTPUT, PORTRAIT_OUTPUT):
             return
 
         columns = workspace_columns(workspace_id)
@@ -112,13 +152,16 @@ class DesktopLayout:
                 if len(columns.get(column - 1, [])) == 1:
                     request({"Action": {"ConsumeOrExpelWindowLeft": {"id": window_id}}})
             else:
-                self.restore(tiles[0], remembered)
+                geometry = main_output_geometry()
+                if geometry is None:
+                    return
+                if remembered is not None:
+                    self.restore(tiles[0], remembered, geometry)
+                if tiles[0]["is_focused"] and window_id not in self.pending_restores:
+                    fit_right_edge(columns, geometry["width"])
             return
 
-    def restore(self, window, remembered):
-        output = main_output_geometry()
-        if not output:
-            return
+    def restore(self, window, remembered, output):
         width = normal_width(window, output["width"])
         if not width:
             # The maximize action toggles, so leave a window that already fills the width alone.
@@ -132,13 +175,17 @@ class DesktopLayout:
                 request({"Action": {"SetWindowWidth": {
                     "id": window_id, "change": {"SetFixed": target},
                 }}})
-                self.pending_restores[window_id] = {"initial_width": width}
+                self.pending_restores[window_id] = {
+                    "initial_width": width,
+                    "initial_tile_width": window["layout"]["tile_size"][0],
+                }
         if remembered["maximized"]:
             request({"Action": {"MaximizeWindowToEdges": {"id": window_id}}})
             self.pending_restores[window_id] = {"edges_width": output["width"]}
 
     def update_layout(self, window_id, layout):
-        self.windows[window_id]["layout"] = layout
+        window = self.windows[window_id]
+        window["layout"] = layout
         pending = self.pending_restores.get(window_id)
         if pending is None:
             return
@@ -148,6 +195,13 @@ class DesktopLayout:
             restored = layout["window_size"][0] != pending["initial_width"]
         if restored:
             self.pending_restores.pop(window_id)
+            initial_tile_width = pending.get("initial_tile_width")
+            workspace_id = window["workspace_id"]
+            if initial_tile_width is not None and self.workspace_outputs.get(workspace_id) == MAIN_OUTPUT:
+                output = main_output_geometry()
+                if output:
+                    fit_right_edge(workspace_columns(workspace_id), output["width"],
+                                   restored=(window_id, initial_tile_width))
 
     def closed(self, window_id):
         window = self.windows.pop(window_id, None)
