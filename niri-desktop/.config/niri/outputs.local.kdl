@@ -22,6 +22,11 @@ output "HDMI-A-2" {
     off
 }
 
+// Let GTK remember Nautilus's size on close, while Niri still tiles it.
+window-rule {
+    match app-id=r#"^org\.gnome\.Nautilus$"#
+    tiled-state false
+}
 
 // Every second window on vertical monitor is incorporated into column of window before
 // and widths on main monitor are remembered.

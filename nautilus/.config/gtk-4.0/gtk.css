@@ -1,0 +1,5 @@
+/* Keep the Files window square without relying on GTK's tiled hint. */
+window.nautilus-window {
+    --window-radius: 0px;
+    border-radius: 0;
+}

@@ -48,6 +48,7 @@ screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
 // Window rules let you adjust behavior for individual windows.
 window-rule {
     match app-id=r#"firefox$"# title="^Picture-in-Picture$"
+    match app-id=r#"(?i)^(firefox|org\.mozilla\.firefox|librewolf|io\.gitlab\.librewolf-community)$"# title="^(Library|Bibliothek)$"
     open-floating true
 }
 

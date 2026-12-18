@@ -22,6 +22,9 @@ trust_level = "trusted"
 [projects."/home/moon/Coding/DL_ML/DL_Data"]
 trust_level = "trusted"
 
+[projects."/home/moon/Backrest"]
+trust_level = "trusted"
+
 # Terminal interface
 [tui]
 screen_reader_detection_done = true

@@ -162,26 +162,35 @@ class DesktopLayout:
             return
 
     def restore(self, window, remembered, output):
-        width = normal_width(window, output["width"])
-        if not width:
-            # The maximize action toggles, so leave a window that already fills the width alone.
+        output_width = output["width"]
+        width = normal_width(window, output_width)
+        maximize = remembered["maximized"]
+        if not width and not (maximize and maximized_to_edges(window, output)):
             return
 
         window_id = window["id"]
         proportion = remembered["proportion"]
+        change = None
         if proportion is not None:
-            target = max(1, round(proportion * output["width"]))
+            target = max(1, round(proportion * output_width))
             if width != target:
-                request({"Action": {"SetWindowWidth": {
-                    "id": window_id, "change": {"SetFixed": target},
-                }}})
-                self.pending_restores[window_id] = {
-                    "initial_width": width,
-                    "initial_tile_width": window["layout"]["tile_size"][0],
-                }
-        if remembered["maximized"]:
+                change = {"SetFixed": target}
+        elif maximize:
+            # Use Niri's full-width column with gaps if no tiled width was saved.
+            change = {"SetProportion": 100.0}
+
+        if change is not None:
+            # Setting the width clears edge maximization and sets the width for unmaximizing.
+            request({"Action": {"SetWindowWidth": {"id": window_id, "change": change}}})
+        if maximize:
             request({"Action": {"MaximizeWindowToEdges": {"id": window_id}}})
-            self.pending_restores[window_id] = {"edges_width": output["width"]}
+            if width:
+                self.pending_restores[window_id] = {"edges_width": output_width}
+        elif change is not None:
+            self.pending_restores[window_id] = {
+                "initial_width": width,
+                "initial_tile_width": window["layout"]["tile_size"][0],
+            }
 
     def update_layout(self, window_id, layout):
         window = self.windows[window_id]
