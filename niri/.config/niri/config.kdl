@@ -66,7 +66,7 @@ binds {
 
     // Application shortcuts.
     Mod+Return hotkey-overlay-title="Open a Terminal: kitty" { spawn "kitty"; }
-    Mod+D hotkey-overlay-title="Run an Application: fuzzel" { spawn "fuzzel"; }
+    //Mod+D hotkey-overlay-title="Run an Application: fuzzel" { spawn "fuzzel"; }
     Mod+E hotkey-overlay-title="Open Files" { spawn "nautilus" "--new-window"; }
     Mod+W hotkey-overlay-title="Open Browser: Firefox (default)" { spawn "firefox"; }
     Mod+Y hotkey-overlay-title="Open Browser: Firefox (youtube)" { spawn "firefox" "-P" "youtube"; }
