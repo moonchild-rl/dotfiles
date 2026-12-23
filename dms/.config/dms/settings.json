@@ -218,7 +218,14 @@
   "dankLauncherV2IncludeFilesInAll": true,
   "dankLauncherV2IncludeFoldersInAll": true,
   "launcherPluginOrder": [
-    "__folders"
+    "dms_power",
+    "calculator",
+    "__folders",
+    "__files",
+    "dms_clipboard_search",
+    "dms_qr_generator",
+    "dms_settings_search",
+    "dms_vpn"
   ],
   "launcherPluginVisibility": {
     "dms_qr_generator": {
