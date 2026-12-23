@@ -113,7 +113,8 @@ def vlc_command(config_path):
     # single-instance playback, lazy navigation and fast startup consistent.
     return [
         "vlc", f"--config={config_path}", "--intf=qt", "--no-one-instance",
-        "--no-one-instance-when-started-from-file", "--no-dbus",
+        # Expose MPRIS for desktop media controls. The launcher owns instance reuse.
+        "--no-one-instance-when-started-from-file", "--dbus",
         "--no-media-library", "--no-auto-preparse",
         "--no-metadata-network-access", "--no-sub-autodetect-file",
         "--no-qt-privacy-ask", "--embedded-video", "--no-video-title-show",
