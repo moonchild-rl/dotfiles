@@ -1,4 +1,8 @@
 binds {
+    // Invoke downloader script
+    Alt+W repeat=false hotkey-overlay-title="Download current post" {
+        spawn "~/.local/bin/download-current-post";
+    }
     // Toggle Mute
     // Keychron Q8 configured via VIA to send Pause on fn+B (both sides)
     Pause repeat=false allow-inhibiting=false hotkey-overlay-title="Toggle microphone mute" {

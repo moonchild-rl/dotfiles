@@ -1,27 +1,99 @@
 {
   "extractor": {
     "post-range": "1",
+    "path-restrict": "windows+",
+
+    "reddit": {
+      "api": "rest",
+      "videos": "dash",
+      "comments": 0,
+      "embeds": true,
+      "parent-directory": true,
+      "directory": ["{author}", "reddit"],
+      "filename": "{title[b:140]}_{id}_{author}{gallery_position|num:?_//>02}.{extension}",
+      "postprocessors": [{
+        "name": "metadata", "event": "post", "mode": "modify",
+        "fields": {
+          "dcp_items": "\fE (locals().get('crosspost_parent_list') or [locals()])[-1].get('gallery_data', {}).get('items', [])",
+          "dcp_sources": "\fE (locals().get('crosspost_parent_list') or [locals()])[-1].get('media_metadata', {})",
+          "dcp_available": "\fE {key for key, media in dcp_sources.items() if media.get('status') == 'valid' and any(map((media.get('s') or {}).get, ('u', 'gif', 'mp4')))}",
+          "dcp_slots": "\fE [slot for slot, item in enumerate(dcp_items, 1) if item['media_id'] in dcp_available]"
+        }
+      }, {
+        "name": "metadata", "event": "prepare", "mode": "modify",
+        "filter": "bool(locals().get('dcp_slots') and locals().get('num'))",
+        "fields": {
+          "gallery_position": "\fE dcp_slots[num - 1]"
+        }
+      }],
+      "image": {
+        "directory": ["reddit"],
+        "filename": "{filename}.{extension}"
+      }
+    },
 
     "twitter": {
-      "size": ["medium", "small"],
-      "directory": ["{author[name]}", "{category}"]
+      "size": ["medium", "small", "large", "orig"],
+      "directory": ["{author[name]}", "twitter"],
+      "filename": "{tweet_id}_{author[name]}_{num}.{extension}",
+      "postprocessors": [{
+        "name": "metadata", "event": "post", "mode": "custom",
+        "filename": "{tweet_id}_{author[name]}.txt", "content-format": "{content}\n"
+      }]
     },
 
     "instagram": {
-      "directory": ["{username}", "{category}"]
-    },
-
-    "reddit": {
-      "directory": ["{author}", "{category}"]
+      "videos": true,
+      "directory": ["{username|owner_id}", "instagram"],
+      "filename": "{shortcode}_{num}.{extension}",
+      "postprocessors": [{
+        "name": "metadata", "event": "post", "mode": "json",
+        "filename": "{post_shortcode}.json"
+      }]
     },
 
     "bluesky": {
-      "directory": ["{author[handle]}", "{category}"]
+      "directory": ["{author[handle]}", "bluesky"],
+      "filename": "{post_id}_{author[handle]}_{num}.{extension}",
+      "postprocessors": [{
+        "name": "metadata", "event": "post", "mode": "custom", "skip": true,
+        "filename": "{post_id}_{author[handle]}.txt",
+        "content-format": "{text}\n\n---\npost: https://bsky.app/profile/{author[handle]}/post/{post_id}\nauthor: {author[handle]}\ncreated: {createdAt}\n"
+      }]
+    },
+
+    "redgifs": { "format": ["sd", "hd", "gif"] },
+
+    "directlink": {
+      "directory": ["{domain}", "{path[b:180]}"],
+      "filename": "{filename}.{extension}"
     },
 
     "ytdl": {
-      "module": "yt_dlp",
-      "directory": ["{uploader|channel|creator|id}", "{subcategory!l}"]
+      "enabled": true,
+      "generic-category": false,
+      "Generic": { "post-range": null },
+      "directory": {
+        "locals().get('uploader') or locals().get('channel') or locals().get('creator')": ["{uploader|channel|creator}", "{webpage_url_domain|subcategory!l}"],
+        "": ["{webpage_url_domain|subcategory!l}"]
+      },
+      "filename": "{title[b:140]}_{id[b:80]}.{extension}",
+      "format": "bv*+ba/b",
+      "raw-options": {
+        "format_sort": ["res:720", "+size", "+br"],
+        "format_sort_force": true,
+        "noplaylist": true
+      }
+    }
+  },
+
+  "downloader": {
+    "ytdl": {
+      "format": "bv*+ba/b",
+      "raw-options": {
+        "format_sort": ["res:720", "+size", "+br"],
+        "format_sort_force": true
+      }
     }
   }
 }

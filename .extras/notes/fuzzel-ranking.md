@@ -4,7 +4,7 @@ Fuzzel uses launch counts to rank apps when the search box is empty. Each launch
 
 ## Reset an app's rank
 
-Open Fuzzel with `Mod+D`, highlight the app (for example, LibreWolf), and press `Shift+Delete` to clear its launch count. The app is still searchable, and launches through Fuzzel build its count again.
+Open Fuzzel (with `Mod+D` or run `fuzzel`), highlight the app (for example, LibreWolf), and press `Shift+Delete` to clear its launch count. The app is still searchable, and launches through Fuzzel build its count again.
 
 ## Boost an app or adjust the order
 

@@ -73,11 +73,6 @@ binds {
     Mod+Y hotkey-overlay-title="Open Browser: Firefox (youtube)" { spawn "firefox" "-P" "youtube"; }
     Mod+P hotkey-overlay-title="Open Browser: LibreWolf" { spawn "flatpak" "run" "io.gitlab.librewolf-community"; }
     
-    // Invoke downloader script
-    Mod+Shift+D repeat=false hotkey-overlay-title="Download current post" {
-    spawn "~/.local/bin/download-current-post";
-    }
-
     // DMS shortcuts for installations that use the packaged systemd service.
     Mod+Alt+L hotkey-overlay-title="Lock Screen" { spawn "dms" "ipc" "call" "lock" "lock"; }
     Mod+Comma hotkey-overlay-title="Settings" { spawn "dms" "ipc" "call" "settings" "focusOrToggle"; }
