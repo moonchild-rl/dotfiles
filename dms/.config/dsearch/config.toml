@@ -24,7 +24,7 @@ exclude_dirs = [
   ".cache", ".parcel-cache", ".next", ".nuxt", ".serverless", "Library",
   ".Trash-1000", ".postgresql", ".postgres", ".mysql", ".mongodb", ".redis",
   "pgdata", "pg_data", "go", ".cargo", ".pyenv", ".rbenv", ".nvm", ".rustup",
-  ".composer", ".gem", ".idea", ".vscode", "webs",
+  ".composer", ".gem", ".idea", ".vscode", "webs", "Downloads",
 ]
 extract_exif = true
 extract_xattr_tags = false
