@@ -1,2 +1,2 @@
-# Git clean filter to normalize application state changes in Codex desktop settings.
-codex/.codex/config.toml filter=codex-config
+# Git attributes for this repository.
+# See .extras/notes/git-clean-filter-codex.md for a clean filter example.

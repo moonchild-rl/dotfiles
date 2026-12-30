@@ -22,3 +22,8 @@ alias zjl='zellij list-sessions'
 alias zjm='zellij attach --create main'
 alias zjk='zellij kill-session main' # Kill/restart so config/layout/plugin changes are picked up.
 alias zjd='zellij delete-all-sessions' # Delete dead/resurrectable sessions from cache.
+
+# Systemd service management (with lsu)
+alias lsua='lsu --all'
+alias lsuu='lsu --user'
+alias lsuf='lsu --active failed'

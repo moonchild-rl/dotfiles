@@ -1,409 +1,240 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
+"""Save the current Niri browser tab's media, or the post at an explicit URL."""
 
-set -u -o pipefail
-
-# DE-launched processes do not necessarily inherit the PATH configured by interactive zsh.
-export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:/usr/bin:$PATH"
-
-app="download-current-post"
-
-config="${XDG_CONFIG_HOME:-$HOME/.config}/gallery-dl/${app}.json"
-download_root="$HOME/Downloads/$app"
-
-state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/${app}"
-runtime_dir="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is not set}/${app}"
-
-reddit_max_wait="${BURL_MAX_WAIT_TIME:-300}"
-
-# Socket configured for ydotoold.
-export YDOTOOL_SOCKET="${YDOTOOL_SOCKET:-/run/ydotool/socket}"
-
-notify() {
-    if command -v notify-send >/dev/null 2>&1; then
-        notify-send --app-name="$app" "$@"
-    fi
-}
-
-require() {
-    if ! command -v "$1" >/dev/null 2>&1; then
-        notify "Download failed" "Required command not found: $1"
-        return 127
-    fi
-}
-
-is_niri() {
-    # NIRI_SOCKET is normally present for processes launched from niri.
-    if [[ -n "${NIRI_SOCKET:-}" ]]; then
-        return 0
-    fi
-
-    # Fallback in case the environment is slightly different.
-    case "${XDG_CURRENT_DESKTOP:-}" in
-        *niri*|*Niri*)
-            return 0
-            ;;
-    esac
-
-    return 1
-}
-
-send_browser_copy_keys_wtype() {
-    if ! command -v wtype >/dev/null 2>&1; then
-        notify \
-            "Download failed" \
-            "Running under niri, but wtype is not installed."
-        return 127
-    fi
-
-    # Ctrl+L -> select URL
-    # Ctrl+C -> copy URL
-    # Escape/F6 -> return focus to page
-    wtype \
-        -M ctrl l -m ctrl \
-        -s 100 \
-        -M ctrl c -m ctrl \
-        -s 100 \
-        -P Escape -p Escape \
-        -s 50 \
-        -P F6 -p F6
-}
-
-send_browser_copy_keys_ydotool() {
-    if ! command -v ydotool >/dev/null 2>&1; then
-        notify \
-            "Download failed" \
-            "This desktop requires ydotool, but ydotool is not installed.
-
-On Fedora, install it with:
-sudo dnf install ydotool
-
-Then configure and start ydotoold."
-        return 127
-    fi
-
-    if [[ ! -S "$YDOTOOL_SOCKET" ]]; then
-        notify \
-            "Download failed" \
-            "ydotool is installed, but its daemon socket was not found:
-
-$YDOTOOL_SOCKET
-
-Check:
-sudo systemctl status ydotool.service
-
-If needed, start it with:
-sudo systemctl enable --now ydotool.service"
-        return 1
-    fi
-
-    # Linux input key codes:
-    #   Ctrl   = 29
-    #   L      = 38
-    #   C      = 46
-    #   Escape = 1
-    #   F6     = 64
-
-    # Ctrl+L
-    if ! ydotool key 29:1 38:1 38:0 29:0; then
-        notify \
-            "Download failed" \
-            "ydotool could not send keyboard input.
-
-Check:
-sudo systemctl status ydotool.service
-
-Also make sure your user can access:
-$YDOTOOL_SOCKET
-
-If you recently added yourself to the ydotool group, log out and back in."
-        return 1
-    fi
-
-    sleep 0.10
-
-    # Ctrl+C
-    if ! ydotool key 29:1 46:1 46:0 29:0; then
-        notify "Download failed" "ydotool failed while sending Ctrl+C."
-        return 1
-    fi
-
-    sleep 0.10
-
-    # Escape
-    if ! ydotool key 1:1 1:0; then
-        notify "Download failed" "ydotool failed while sending Escape."
-        return 1
-    fi
-
-    sleep 0.05
-
-    # F6
-    if ! ydotool key 64:1 64:0; then
-        notify "Download failed" "ydotool failed while sending F6."
-        return 1
-    fi
-}
-
-copy_current_browser_url() {
-    if is_niri; then
-        send_browser_copy_keys_wtype
-    else
-        send_browser_copy_keys_ydotool
-    fi
-}
-
-gallery_cookie_source() {
-    python3 - "$@" <<'PY'
 import configparser
+import fcntl
+import hashlib
+import html
+import importlib.util
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import sqlite3
+import subprocess
 import sys
+import tempfile
 import time
+from urllib.parse import urlsplit
 
 
-def default_profile(root):
-    profiles = configparser.ConfigParser(interpolation=None)
-    if not profiles.read(root / "profiles.ini", encoding="utf-8"):
-        return None
-
-    # Prefer the installation's default over another profile, such as YouTube.
-    for section in profiles.sections():
-        if section.startswith("Install") and (path := profiles[section].get("Default")):
-            return root / path
-    for section in profiles.sections():
-        if section.startswith("Profile") and profiles[section].get("Default") == "1":
-            if path := profiles[section].get("Path"):
-                return root / path
-    return None
+APP = "download-current-post"
+HOME = Path.home()
+CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
+CONFIG = CONFIG_HOME / "gallery-dl" / f"{APP}.json"
+DESTINATION = HOME / "Downloads" / "DCP"
+os.environ["PATH"] = f"{HOME}/.local/bin:{HOME}/bin:/usr/local/bin:/usr/bin:{os.environ['PATH']}"
 
 
-def has_session(database, domain, name):
-    # Match gallery-dl's read-only SQLite access and default container selection.
-    uri = database.as_uri() + "?mode=ro&immutable=1"
+def notify(title, body, folder=None):
+    print(f"{title}: {body}", file=sys.stderr)
+    if not shutil.which("notify-send"):
+        return
+    command = ["notify-send", "--app-name", APP]
+    message = ["--", title, html.escape(body)]
     try:
-        with sqlite3.connect(uri, uri=True) as db:
-            return db.execute("""
-                SELECT EXISTS (
-                    SELECT 1 FROM moz_cookies
-                    WHERE host IN (?, ?) AND name = ? AND value <> ''
+        if folder is not None and shutil.which("xdg-open"):
+            result = subprocess.run(command + ["--action=open=Open folder", "--expire-time=7000"] + message,
+                                    capture_output=True, text=True)
+            if result.returncode == 0:
+                if result.stdout.strip() == "open":
+                    subprocess.Popen(["xdg-open", folder], start_new_session=True)
+                return
+        subprocess.run(command + message)
+    except OSError as error:
+        print(f"Notification error: {error}", file=sys.stderr)
+
+
+def browser_url():
+    for tool in ("wtype", "wl-copy", "wl-paste"):
+        if not shutil.which(tool):
+            raise ValueError(f"The Niri shortcut requires {tool}.")
+    time.sleep(0.15)  # Let the user release the shortcut.
+    subprocess.run(["wl-copy", "--clear"], check=True)
+    subprocess.run(["wtype", "-M", "ctrl", "l", "-m", "ctrl", "-s", "100",
+                    "-M", "ctrl", "c", "-m", "ctrl", "-s", "100",
+                    "-P", "Escape", "-p", "Escape", "-s", "50", "-P", "F6", "-p", "F6"],
+                   check=True)
+    for _ in range(20):
+        result = subprocess.run(["wl-paste", "--no-newline", "--type", "text"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if result.returncode == 0 and re.fullmatch(r"https?://\S+", result.stdout.strip()):
+            return result.stdout.strip()
+        time.sleep(0.05)
+    raise ValueError("Could not copy the current tab's URL.")
+
+
+def firefox_profiles():
+    flatpak = HOME / ".var/app"
+    roots = (flatpak / "io.gitlab.librewolf-community/.librewolf", CONFIG_HOME / "mozilla/firefox",
+             HOME / ".mozilla/firefox", flatpak / "org.mozilla.firefox/config/mozilla/firefox",
+             flatpak / "org.mozilla.firefox/.mozilla/firefox", HOME / "snap/firefox/common/.mozilla/firefox")
+    defaults, others = [], []
+    for root in roots:
+        profiles = configparser.ConfigParser(interpolation=None)
+        try:
+            profiles.read(root / "profiles.ini", encoding="utf-8")
+            for section in profiles.sections():
+                entry = profiles[section]
+                if section.startswith("Install") and entry.get("Default"):
+                    defaults.append(root / entry["Default"])
+                elif section.startswith("Profile") and entry.get("Path"):
+                    target = defaults if entry.get("Default") == "1" else others
+                    target.append(root / entry["Path"])
+        except (configparser.Error, OSError, UnicodeError):
+            continue
+    return dict.fromkeys(defaults + others)
+
+
+def browser_source(profiles, domain, name):
+    # Select a signed-in profile first. Pass only a domain and profile path to gallery-dl.
+    fallback = None
+    for profile in profiles:
+        db = profile / "cookies.sqlite"
+        if not db.is_file():
+            continue
+        try:
+            with sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True) as conn:
+                row = conn.execute("""
+                    SELECT host FROM moz_cookies
+                    WHERE (host = :domain OR substr(host, -length(:suffix)) = :suffix
+                           OR (:name IS NULL AND substr(host, 1, 1) = '.'
+                               AND substr(:domain, -length(host)) = host))
+                      AND (:name IS NULL OR name = :name) AND value <> ''
                       AND NOT instr(originAttributes, 'userContextId=')
-                      AND CASE WHEN expiry > 100000000000
-                               THEN expiry / 1000 ELSE expiry END > ?
-                )
-                """, (domain, "." + domain, name, int(time.time()))).fetchone()[0]
-    except sqlite3.Error:
-        return False
+                      AND CASE WHEN expiry > 100000000000 THEN expiry/1000 ELSE expiry END > :now
+                    ORDER BY length(host) LIMIT 1
+                """, {"domain": domain, "suffix": "." + domain, "name": name, "now": int(time.time())}).fetchone()
+        except sqlite3.Error:
+            continue
+        scope = "." + domain
+        if row and row[0].startswith(".") and domain.endswith(row[0]):
+            scope = row[0]  # A parent-domain cookie applies to this subdomain.
+        source = ["firefox", str(profile), None, None, scope]
+        if row:
+            return source, True
+        if name and fallback is None:
+            fallback = source
+    return fallback, False
 
 
-domain, cookie_name = sys.argv[1:]
-home = Path.home()
-config_home = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
-flatpak = home / ".var/app"
-roots = (
-    flatpak / "io.gitlab.librewolf-community/.librewolf",
-    config_home / "mozilla/firefox",
-    home / ".mozilla/firefox",
-    flatpak / "org.mozilla.firefox/config/mozilla/firefox",
-    flatpak / "org.mozilla.firefox/.mozilla/firefox",
-    home / "snap/firefox/common/.mozilla/firefox",
+# Aliases use the login from the site serving the original post.
+COOKIE_SITES = (
+    (("reddit.com", "redd.it"), "reddit.com", "reddit_session", "reddit"),
+    (("x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com", "fixx.com", "fixupx.com", "vx.com"),
+     "x.com", "auth_token", "twitter"),
+    (("instagram.com", "instagr.am"), "instagram.com", "sessionid", "instagram"),
+    (("youtube.com", "youtu.be"), "youtube.com", "LOGIN_INFO", "ytdl"),
 )
 
-fallback = None
-for root in roots:
-    try:
-        profile = default_profile(root)
-    except (configparser.Error, OSError, UnicodeError):
-        continue
-    if profile is None:
-        continue
-    database = profile / "cookies.sqlite"
-    if not os.access(database, os.R_OK):
-        continue
-    source = ["firefox", str(profile), None, None, "." + domain]
-    if has_session(database, domain, cookie_name):
-        print(json.dumps(source))
-        break
-    if fallback is None:
-        fallback = source
-else:
-    print(json.dumps(fallback))
-PY
-}
 
-install -d -m 700 "$state_dir" "$runtime_dir" "$download_root"
-
-# Optional explicit URL:
-#
-#   download-post https://example.com/post
-#
-# With no argument, get the current browser URL automatically.
-if (( $# > 1 )); then
-    notify "Download failed" "Usage: download-post [URL]"
-    exit 2
-elif (( $# == 1 )); then
-    url="$1"
-else
-    require wl-copy || exit $?
-    require wl-paste || exit $?
-
-    # Give the user time to release Mod+Shift+D.
-    sleep 0.15
-
-    # Prevent reuse of an old clipboard URL if copying fails.
-    wl-copy --clear
-
-    if ! copy_current_browser_url; then
-        exit 1
-    fi
-
-    url=""
-
-    # Wait up to roughly one second for the new URL.
-    for _ in {1..20}; do
-        if candidate="$(wl-paste --no-newline --type text 2>/dev/null)" &&
-           [[ "$candidate" =~ ^https?://[^[:space:]]+$ ]]; then
-            url="$candidate"
+def cookie_options(host):
+    profiles = firefox_profiles()
+    domain, name = host.removeprefix("www."), None
+    for aliases, site, session, _ in COOKIE_SITES:
+        if any(host == alias or host.endswith("." + alias) for alias in aliases):
+            domain, name = site, session
             break
-        fi
+    if domain == "reddit.com" and (browser := os.environ.get("GL_REDDIT_BROWSER")):
+        return ["--cookies-from-browser", browser], ""
+    source, matched = browser_source(profiles, domain, name)
+    options = ["-o", "extractor.cookies=" + json.dumps(source)] if source else []
+    hint = f"No {domain} login cookie was found in Firefox or LibreWolf." if name and not matched else ""
 
-        sleep 0.05
-    done
+    # A Reddit post can send gallery-dl to another site's extractor for its media.
+    if domain == "reddit.com":
+        for _, site, session, extractor in COOKIE_SITES:
+            if site != domain:
+                source, matched = browser_source(profiles, site, session)
+                if matched:
+                    options += ["-o", f"extractor.{extractor}.cookies=" + json.dumps(source)]
+    return options, hint
 
-    if [[ -z "$url" ]]; then
-        notify "Download failed" "Could not copy the current page URL."
-        exit 1
-    fi
-fi
 
-# Handle CRLF clipboard contents.
-url="${url//$'\r'/}"
+def video_module_options():
+    # pipx can isolate gallery-dl from Fedora's yt-dlp or a separate yt-dlp venv.
+    spec = importlib.util.find_spec("yt_dlp")
+    if spec and spec.submodule_search_locations:
+        module = next(iter(spec.submodule_search_locations))
+    elif (binary := shutil.which("yt-dlp")) and (python := Path(binary).resolve().with_name("python")).is_file():
+        result = subprocess.run([python, "-c", "import yt_dlp; print(yt_dlp.__path__[0])"],
+                                capture_output=True, text=True)
+        module = result.stdout.strip() if result.returncode == 0 else None
+    else:
+        module = None
+    if not module:
+        return []  # gallery-dl can still use its own installed yt-dlp.
+    return ["-o", f"downloader.ytdl.module={module}", "-o", f"extractor.ytdl.module={module}"]
 
-# Accept exactly one HTTP(S) URL.
-if [[ ! "$url" =~ ^https?://[^[:space:]]+$ ]]; then
-    notify \
-        "Download failed" \
-        "Input does not contain exactly one HTTP(S) URL."
-    exit 1
-fi
 
-require flock || exit $?
-require sha256sum || exit $?
+def download(url, host, work, log_path):
+    cookies, login_hint = cookie_options(host)
+    files = work / "files"
+    unsupported = work / "unsupported"
+    command = ["gallery-dl", "--config-ignore", "-c", str(CONFIG), "--no-input", "--no-colors",
+               "-d", str(DESTINATION), *video_module_options(), *cookies,
+               "--Print-to-file", "after:{_path}", str(files),
+               "--Print-to-file", "skip:{_path}", str(files),
+               "--write-unsupported", str(unsupported), "--", url]
+    with log_path.open("w") as log:
+        notify("Downloading post", url)
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    paths = files.read_text().splitlines() if files.exists() else []
+    diagnostic = log_path.read_text(errors="replace")
+    partial = re.search(r"\[warning\].*(?:gallery \w+:|missing media in post|media unavailable|"
+                        r"error while extracting media files)|^\[\w+\]\[error\] gallery \w+:", diagnostic, re.I | re.M)
+    if result.returncode or partial or (unsupported.exists() and unsupported.stat().st_size):
+        reason = "Some media could not be saved." if paths else "The post could not be downloaded."
+    elif not paths:
+        reason = "The page returned no downloadable media."
+    elif any(not Path(p).is_file() or not Path(p).stat().st_size for p in paths):
+        reason = "A reported media file is missing or empty."
+    else:
+        log_path.unlink()
+        count = len(set(paths))
+        folders = {Path(p).parent for p in paths}
+        folder = folders.pop() if len(folders) == 1 else DESTINATION
+        return count, folder
+    if result.returncode & 16 or re.search(
+        r"log[ -]?in (?:is )?(?:needed|required)|sign[ -]?in|cookies?.*(?:needed|required|missing|not found)|"
+        r"unauthorized|forbidden|blocked by network security|\b(?:401|403)\b", diagnostic, re.I
+    ):
+        reason += " Open the restricted post in a signed-in Firefox or LibreWolf profile, then retry."
+    raise ValueError("\n".join(filter(None, (url, reason, login_hint, f"Details: {log_path}"))))
 
-# Prevent the same URL from running simultaneously.
-lock_id="$(printf '%s' "$url" | sha256sum | cut -d' ' -f1)"
 
-exec 9>"$runtime_dir/$lock_id.lock"
+def main():
+    if len(sys.argv) > 2:
+        notify("Download failed", f"Usage: {APP} [URL]")
+        return 2
+    url = sys.argv[1].strip() if len(sys.argv) == 2 else browser_url()
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or re.search(r"\s", url):
+        raise ValueError("Expected one HTTP or HTTPS post URL.")
+    if not CONFIG.is_file():
+        raise ValueError(f"Missing gallery-dl config: {CONFIG}")
+    if not os.environ.get("XDG_RUNTIME_DIR"):
+        raise ValueError("XDG_RUNTIME_DIR is not set.")
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / APP
+    state = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / APP
+    for directory in (runtime, state, DESTINATION):
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = hashlib.sha256(url.encode()).hexdigest()
+    with (runtime / f"{key}.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            notify("Already downloading", url)
+            return
+        with tempfile.TemporaryDirectory(dir=runtime) as work:
+            count, folder = download(url, parsed.hostname, Path(work), state / f"{key}.log")
+    notify("Post saved", f"{count} media file{'s' if count != 1 else ''} in {folder}", folder)
 
-if ! flock -n 9; then
-    notify "Already downloading" "That URL is already being processed."
-    exit 0
-fi
 
-# Temporary logs.
-log_file="$(mktemp "$runtime_dir/run.XXXXXX.log")"
-bdfr_log=""
-
-cleanup() {
-    rm -f -- "$log_file"
-
-    if [[ -n "${bdfr_log:-}" ]]; then
-        rm -f -- "$bdfr_log"
-    fi
-}
-
-trap cleanup EXIT
-
-notify "Downloading post" "$url"
-
-# Reddit currently blocks gallery-dl's anonymous REST requests on this
-# connection. Route Reddit directly through BDFR instead.
-case "$url" in
-    http://reddit.com/*|https://reddit.com/*|\
-    http://*.reddit.com/*|https://*.reddit.com/*|\
-    http://redd.it/*|https://redd.it/*)
-
-        require bdfr || exit $?
-
-        bdfr_log="$(mktemp "$runtime_dir/bdfr.XXXXXX.log")"
-
-        failure_re='(\[[^]]*[[:space:]]-[[:space:]]*(ERROR|CRITICAL)\][[:space:]]*-)|(^|[[:space:]\[])(ERROR|CRITICAL)([[:space:]\]:-]|$)|Traceback \(most recent call last\)|Max retries exceeded|Max wait time exceeded'
-
-        bdfr download "$download_root" \
-            --folder-scheme '{REDDITOR}/reddit' \
-            --file-scheme '{TITLE}_{POSTID}_{REDDITOR}' \
-            --filename-restriction-scheme windows \
-            --log "$bdfr_log" \
-            --max-wait-time "$reddit_max_wait" \
-            -l "$url" \
-            >"$log_file" 2>&1
-
-        rc=$?
-
-        {
-            printf '\n--- BDFR internal log ---\n'
-            cat "$bdfr_log"
-        } >>"$log_file"
-
-        if (( rc == 0 )) &&
-           ! grep -Eq -- "$failure_re" "$bdfr_log"; then
-            success=true
-        else
-            success=false
-        fi
-        ;;
-
-    *)
-        require gallery-dl || exit $?
-
-        if [[ ! -r "$config" ]]; then
-            notify "Download failed" "Missing config: $config"
-            exit 1
-        fi
-
-        cookie_args=()
-        host="${url#*://}"
-        host="${host%%/*}"
-        host="${host,,}"
-        host="${host#www.}"
-        host="${host#mobile.}"
-        case "$host" in
-            x.com|twitter.com|fxtwitter.com|vxtwitter.com|fixx.com|fixupx.com|vx.com)
-                cookie_args=(twitter x.com auth_token)
-                ;;
-            instagram.com)
-                cookie_args=(instagram instagram.com sessionid)
-                ;;
-        esac
-
-        if (( ${#cookie_args[@]} )); then
-            require python3 || exit $?
-            if cookie_source="$(gallery_cookie_source "${cookie_args[@]:1}" 2>>"$log_file")"; then
-                # The regular gallery-dl config sets cookies per extractor.
-                cookie_args=(-o "extractor.${cookie_args[0]}.cookies=$cookie_source")
-            else
-                cookie_args=()
-                printf 'Could not select browser cookies; using gallery-dl configuration.\n' >>"$log_file"
-            fi
-        fi
-
-        if gallery-dl -c "$config" -d "$download_root" "${cookie_args[@]}" -- "$url" >>"$log_file" 2>&1; then
-            success=true
-        else
-            success=false
-        fi
-        ;;
-esac
-
-if [[ "$success" == true ]]; then
-    notify "Download finished" "$url"
-else
-    tail -n 200 "$log_file" >"$state_dir/last-error.log"
-
-    notify \
-        "Download failed" \
-        "See $state_dir/last-error.log"
-
-    exit 1
-fi
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        notify("Download failed", str(error))
+        sys.exit(1)
