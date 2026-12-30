@@ -1,2 +1,0 @@
-# Git clean filter to normalize application state changes in Codex desktop settings.
-codex/.codex/config.toml filter=codex-config

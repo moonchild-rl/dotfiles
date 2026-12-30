@@ -1,5 +1,5 @@
 # Model
-model = "gpt-6.2-astra"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "xhigh"
 
 # Automatically review approval requests.

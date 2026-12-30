@@ -5,79 +5,38 @@ The ChatGPT desktop app changes `conversationDetailMode` in `~/.codex/config.tom
 - Codex: `STEPS_COMMANDS`
 - ChatGPT: `STEPS_PROSE`
 
-The config is managed by GNU Stow and tracked at `codex/.codex/config.toml` in `~/dotfiles`. Git should store `STEPS_COMMANDS` for either of these two modes, while preserving all other config changes. The filter does not modify the live file when staging or comparing it.
+The config is managed by GNU Stow and tracked at `codex/.codex/config.toml` in `~/dotfiles`. A Git clean filter can record either mode as `STEPS_COMMANDS` when Git stages the file. The app still sees the value in the working file.
 
-## Setup (once per clone / machine)
+## Use a clean filter
 
-The repository's `.gitattributes` contains:
+Add this rule to `.gitattributes` at the repository root and commit it.
 
 ```gitattributes
-# Normalize volatile Codex desktop settings.
 codex/.codex/config.toml filter=codex-config
 ```
 
-The attribute is tracked in Git, but the filter command is stored in the repository-local `~/dotfiles/.git/config` and is not synced through GitHub. After cloning the dotfiles on another machine, or on an existing clone that has not been configured, run:
+From `~/dotfiles` on each machine, define the command in that clone’s Git config. Each clone needs this step because Git only shares the attribute rule.
 
 ```sh
-cd ~/dotfiles
-
 git config --local filter.codex-config.clean \
   "sed -E '/^[[:blank:]]*conversationDetailMode[[:blank:]]*=/s/\"STEPS_PROSE\"/\"STEPS_COMMANDS\"/'"
 ```
 
-This command is safe to repeat. It requires `sed` (available on Fedora). It only replaces the quoted `STEPS_PROSE` value on matching assignment lines. No smudge filter is needed.
+To apply the filter to a file already tracked, run `git add --renormalize -- codex/.codex/config.toml`. Review the staged diff because this stages any other edits in that file too. A pull or checkout that rewrites the file can put the committed value back into the live config.
 
-## Initial repository setup (once)
+## App version fields
 
-After adding `.gitattributes` and configuring the local filter, apply it to the existing tracked config:
+This example only normalizes `conversationDetailMode`. The browser helper’s `BROWSER_USE_CODEX_APP_VERSION` and `BROWSER_USE_CODEX_APP_BUILD_FLAVOR` values still pass through. You could extend a clean filter to omit those assignments if both machines can regenerate them before the browser helper needs them. A filter only for the detail mode has limited value if most of the churn comes from app updates.
 
-```sh
-git add .gitattributes
-git add --renormalize codex/.codex/config.toml
-git diff --cached
-```
+## Remove the filter
 
-Review all staged changes before committing. `--renormalize` stages the whole tracked file, including other local config edits. If the canonical value was already committed, the config itself may not appear in the staged diff.
-
-Commit `.gitattributes`, this note, and any intended config changes, then push as usual. On other machines with the updated repository, only the per-clone setup is normally needed; no new commit is required.
-
-## Verification
+1. On one machine, remove the `filter=codex-config` rule and its comment from `.gitattributes`. Commit and push that change. To keep the current committed `config.toml`, stage only the intended repository edits.
+2. On the other machine, pull the removal commit. Keep its local filter configured until the pull finishes.
+3. On both machines, run these commands from `~/dotfiles`.
 
 ```sh
-git config --local --show-origin --get filter.codex-config.clean
+git config --local --unset-all filter.codex-config.clean
 git check-attr filter -- codex/.codex/config.toml
 ```
 
-Compare the live file and the filtered version without modifying either:
-
-```sh
-grep conversationDetailMode codex/.codex/config.toml
-git show HEAD:codex/.codex/config.toml | grep conversationDetailMode
-```
-
-The first command reports the live setting. The second reports the committed version. To test the clean filter itself against the current file, use:
-
-```sh
-git hash-object --path=codex/.codex/config.toml codex/.codex/config.toml
-git rev-parse :codex/.codex/config.toml
-```
-
-If the only difference from the index is the desktop mode, the two hashes should match and `git diff -- codex/.codex/config.toml` should be empty.
-
-`git status --short` may still report the file as modified because Git can detect changes in file metadata (including size) before comparing normalized contents. This was reproduced in a test repository with Git 2.47.3. Running `git add codex/.codex/config.toml` refreshes the index and stages only actual normalized content changes, so review any other edits before doing so. The filter keeps unwanted mode changes out of commits, but does not guarantee a permanently clean status display.
-
-## Caveats
-
-- Without the local filter definition, Git silently passes the file through unchanged by default. Remember to configure each clone.
-- Git may restore `STEPS_COMMANDS` if checkout, pull or restore actually rewrites the config file. The filter is not a mechanism for preserving local state across such operations.
-- If the application changes other values or formatting, those changes remain visible to Git.
-
-## Disable locally
-
-```sh
-git config --local --unset filter.codex-config.clean
-```
-
-To remove the solution from the entire repository, also remove the corresponding `.gitattributes` entry, review and renormalize the config, and commit the change. Remove the local filter definition in each clone.
-
-Reference: https://git-scm.com/docs/gitattributes
+Skip the unset command if the clone never had the filter configured. The attribute check should report `filter: unspecified`. Any differences in the live mode or version fields will now show up as ordinary config edits. [Git attributes and filters](https://git-scm.com/docs/gitattributes#_filter)
