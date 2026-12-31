@@ -1,6 +1,6 @@
 binds {
     // Invoke downloader script
-    Alt+W repeat=false hotkey-overlay-title="Download current post" {
+    Mod+Shift+D repeat=false hotkey-overlay-title="Download current post" {
         spawn "~/.local/bin/download-current-post";
     }
     // Toggle Mute

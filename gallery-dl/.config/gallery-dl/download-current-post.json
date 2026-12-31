@@ -62,11 +62,23 @@
       }]
     },
 
-    "redgifs": { "format": ["sd", "hd", "gif"] },
+    "pixiv": {
+      "work": { "directory": ["{user[account]|user[id]}", "pixiv"] }
+    },
+
+    "redgifs": {
+      "format": ["sd", "hd", "gif"],
+      "image": { "directory": { "locals().get('userName')": ["{userName}", "redgifs"] } }
+    },
 
     "directlink": {
       "directory": ["{domain}", "{path[b:180]}"],
       "filename": "{filename}.{extension}"
+    },
+
+    "generic": {
+      "directory": ["{subcategory}", "{title|path[b:120]}_{dcp_post_id}"],
+      "filename": "{num:03}_{filename[b:140]}.{extension}"
     },
 
     "ytdl": {

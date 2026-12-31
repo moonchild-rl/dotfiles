@@ -2,6 +2,7 @@
 """Save the current Niri browser tab's media, or the post at an explicit URL."""
 
 import configparser
+from contextlib import closing
 import fcntl
 import hashlib
 import html
@@ -46,32 +47,110 @@ def notify(title, body, folder=None):
         print(f"Notification error: {error}", file=sys.stderr)
 
 
-def browser_url():
+def focused_window():
+    result = subprocess.run(["niri", "msg", "-j", "focused-window"], check=True,
+                            capture_output=True, text=True, timeout=2)
+    return json.loads(result.stdout) or {}
+
+
+def embedded_url(frame, atspi):
+    urls = []
+    for relation in frame.get_relation_set():
+        if relation.get_relation_type() != atspi.RelationType.EMBEDS:
+            continue
+        for index in range(relation.get_n_targets()):
+            doc = relation.get_target(index)
+            if doc and doc.is_document() and doc.get_state_set().contains(atspi.StateType.SHOWING):
+                attrs = doc.get_document_attributes() or {}
+                urls.append(attrs.get("DocURL") or attrs.get("URI"))
+    if len(urls) == 1:
+        return urls[0]
+
+
+def document_url(window):
+    # Firefox exposes the selected tab as the document embedded by its active frame.
+    # Reading it also works while a physical shortcut modifier is still held.
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi, GLib
+    except (ImportError, ValueError):
+        return None
+    Atspi.set_timeout(400, 800)
+    if Atspi.init() != 0:
+        return None
+    try:
+        desktop = Atspi.get_desktop(0)
+        for i in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(i)
+            if not app or app.get_process_id() != window.get("pid"):
+                continue
+            for j in range(app.get_child_count()):
+                frame = app.get_child_at_index(j)
+                if frame and frame.get_state_set().contains(Atspi.StateType.ACTIVE):
+                    return embedded_url(frame, Atspi)
+    except GLib.Error:
+        pass  # The accessibility bus or browser may disappear while enumerating.
+    return None
+
+
+def check_focus(window):
+    current = focused_window()
+    if (current.get("id"), current.get("title")) != (window.get("id"), window.get("title")):
+        raise ValueError("The focused page changed during URL capture. Focus the post and retry.")
+
+
+def copy_url(window):
     for tool in ("wtype", "wl-copy", "wl-paste"):
         if not shutil.which(tool):
             raise ValueError(f"The Niri shortcut requires {tool}.")
     time.sleep(0.15)  # Let the user release the shortcut.
-    subprocess.run(["wl-copy", "--clear"], check=True)
-    subprocess.run(["wtype", "-M", "ctrl", "l", "-m", "ctrl", "-s", "100",
-                    "-M", "ctrl", "c", "-m", "ctrl", "-s", "100",
-                    "-P", "Escape", "-p", "Escape", "-s", "50", "-P", "F6", "-p", "F6"],
-                   check=True)
-    for _ in range(20):
-        result = subprocess.run(["wl-paste", "--no-newline", "--type", "text"],
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        if result.returncode == 0 and re.fullmatch(r"https?://\S+", result.stdout.strip()):
-            return result.stdout.strip()
-        time.sleep(0.05)
-    raise ValueError("Could not copy the current tab's URL.")
+    for delay in ("100", "300"):
+        check_focus(window)
+        # Keep a non-text selection until the browser takes ownership. Clipboard
+        # managers can reoffer the previous URL when the selection is just cleared.
+        subprocess.run(["wl-copy", "--sensitive", "--type", "application/x-download-current-post",
+                        "capture"], stdout=subprocess.DEVNULL, check=True, timeout=2)
+        subprocess.run(["wtype", "-M", "ctrl", "-k", "l", "-m", "ctrl", "-s", delay,
+                        "-M", "ctrl", "-k", "c", "-m", "ctrl"], check=True, timeout=2)
+        for _ in range(12):
+            result = subprocess.run(["wl-paste", "--no-newline", "--type", "text"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                    timeout=1)
+            if result.returncode == 0 and re.fullmatch(r"https?://\S+", result.stdout.strip()):
+                check_focus(window)
+                subprocess.run(["wtype", "-k", "Escape"], check=True, timeout=2)
+                return result.stdout.strip()
+            time.sleep(0.05)
+    raise ValueError("Could not copy an HTTP(S) address from the focused browser tab.")
 
 
-def firefox_profiles():
+def browser_url(runtime):
+    window = focused_window()
+    app_id = (window.get("app_id") or "").lower()
+    if not re.search(r"firefox|librewolf|chromium|chrome|brave|vivaldi|microsoft.edge|floorp|zen.browser", app_id):
+        raise ValueError("Focus a browser tab with the post you want to save.")
+    url = document_url(window)
+    if url:
+        check_focus(window)
+    else:
+        # Another shortcut must never clear the clipboard between our copy and paste.
+        with (runtime / "capture.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            url = copy_url(window)
+    return url, app_id
+
+
+def firefox_profiles(app_id):
     flatpak = HOME / ".var/app"
-    roots = (flatpak / "io.gitlab.librewolf-community/.librewolf", CONFIG_HOME / "mozilla/firefox",
+    roots = (CONFIG_HOME / "mozilla/firefox",
              HOME / ".mozilla/firefox", flatpak / "org.mozilla.firefox/config/mozilla/firefox",
              flatpak / "org.mozilla.firefox/.mozilla/firefox", HOME / "snap/firefox/common/.mozilla/firefox")
-    defaults, others = [], []
+    librewolf = (HOME / ".librewolf", flatpak / "io.gitlab.librewolf-community/.librewolf")
+    roots = roots + librewolf if "firefox" in app_id else librewolf + roots
+    ordered = []
     for root in roots:
+        defaults, others = [], []
         profiles = configparser.ConfigParser(interpolation=None)
         try:
             profiles.read(root / "profiles.ini", encoding="utf-8")
@@ -84,39 +163,50 @@ def firefox_profiles():
                     target.append(root / entry["Path"])
         except (configparser.Error, OSError, UnicodeError):
             continue
-    return dict.fromkeys(defaults + others)
+        ordered.extend(defaults + others)
+    return dict.fromkeys(ordered)
 
 
-def browser_source(profiles, domain, name):
-    # Select a signed-in profile first. Pass only a domain and profile path to gallery-dl.
-    fallback = None
+def site_cookies(profiles, domain, name, work):
+    # Read a consistent view including Firefox's live WAL. gallery-dl's immutable
+    # SQLite reader can miss a recent login until Firefox checkpoints the database.
+    selected = []
+    matched = False
     for profile in profiles:
         db = profile / "cookies.sqlite"
         if not db.is_file():
             continue
         try:
-            with sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True) as conn:
-                row = conn.execute("""
-                    SELECT host FROM moz_cookies
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+                rows = conn.execute("""
+                    SELECT host, path, isSecure,
+                           CASE WHEN expiry > 100000000000 THEN expiry/1000 ELSE coalesce(expiry, 0) END AS expires,
+                           name, value FROM moz_cookies
                     WHERE (host = :domain OR substr(host, -length(:suffix)) = :suffix
-                           OR (:name IS NULL AND substr(host, 1, 1) = '.'
-                               AND substr(:domain, -length(host)) = host))
-                      AND (:name IS NULL OR name = :name) AND value <> ''
+                           OR (substr(host, 1, 1) = '.' AND substr(:domain, -length(host)) = host))
                       AND NOT instr(originAttributes, 'userContextId=')
-                      AND CASE WHEN expiry > 100000000000 THEN expiry/1000 ELSE expiry END > :now
-                    ORDER BY length(host) LIMIT 1
-                """, {"domain": domain, "suffix": "." + domain, "name": name, "now": int(time.time())}).fetchone()
+                      AND NOT instr(originAttributes, 'partitionKey=')
+                      AND (expires = 0 OR expires > :now)
+                """, {"domain": domain, "suffix": "." + domain, "now": int(time.time())}).fetchall()
         except sqlite3.Error:
             continue
-        scope = "." + domain
-        if row and row[0].startswith(".") and domain.endswith(row[0]):
-            scope = row[0]  # A parent-domain cookie applies to this subdomain.
-        source = ["firefox", str(profile), None, None, scope]
-        if row:
-            return source, True
-        if name and fallback is None:
-            fallback = source
-    return fallback, False
+        if rows and (not name or any(key == name and value for *_, key, value in rows)):
+            selected, matched = rows, True
+            break
+        if not selected:
+            selected = rows
+    if not selected:
+        return None, False
+
+    # Only the selected site's cookies enter the per-job private runtime directory.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=work, delete=False) as jar:
+        jar.write("# Netscape HTTP Cookie File\n")
+        for host, path, secure, expires, key, value in selected:
+            fields = (host, "TRUE" if host.startswith(".") else "FALSE", path,
+                      "TRUE" if secure else "FALSE", str(expires), key, value)
+            if all(not re.search(r"[\t\r\n]", field) for field in fields):
+                jar.write("\t".join(fields) + "\n")
+    return jar.name, matched
 
 
 # Aliases use the login from the site serving the original post.
@@ -129,8 +219,8 @@ COOKIE_SITES = (
 )
 
 
-def cookie_options(host):
-    profiles = firefox_profiles()
+def cookie_options(host, work, app_id):
+    profiles = firefox_profiles(app_id)
     domain, name = host.removeprefix("www."), None
     for aliases, site, session, _ in COOKIE_SITES:
         if any(host == alias or host.endswith("." + alias) for alias in aliases):
@@ -138,7 +228,7 @@ def cookie_options(host):
             break
     if domain == "reddit.com" and (browser := os.environ.get("GL_REDDIT_BROWSER")):
         return ["--cookies-from-browser", browser], ""
-    source, matched = browser_source(profiles, domain, name)
+    source, matched = site_cookies(profiles, domain, name, work)
     options = ["-o", "extractor.cookies=" + json.dumps(source)] if source else []
     hint = f"No {domain} login cookie was found in Firefox or LibreWolf." if name and not matched else ""
 
@@ -146,7 +236,7 @@ def cookie_options(host):
     if domain == "reddit.com":
         for _, site, session, extractor in COOKIE_SITES:
             if site != domain:
-                source, matched = browser_source(profiles, site, session)
+                source, matched = site_cookies(profiles, site, session, work)
                 if matched:
                     options += ["-o", f"extractor.{extractor}.cookies=" + json.dumps(source)]
     return options, hint
@@ -168,20 +258,34 @@ def video_module_options():
     return ["-o", f"downloader.ytdl.module={module}", "-o", f"extractor.ytdl.module={module}"]
 
 
-def download(url, host, work, log_path):
-    cookies, login_hint = cookie_options(host)
+def download(url, host, work, log_path, app_id):
+    cookies, login_hint = cookie_options(host, work, app_id)
     files = work / "files"
     unsupported = work / "unsupported"
     command = ["gallery-dl", "--config-ignore", "-c", str(CONFIG), "--no-input", "--no-colors",
                "-d", str(DESTINATION), *video_module_options(), *cookies,
                "--Print-to-file", "after:{_path}", str(files),
                "--Print-to-file", "skip:{_path}", str(files),
-               "--write-unsupported", str(unsupported), "--", url]
-    with log_path.open("w") as log:
-        notify("Downloading post", url)
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+               "--write-unsupported", str(unsupported)]
+    page_media = False
+    with log_path.open("w+", encoding="utf-8", errors="replace") as log:
+        result = subprocess.run([*command, "--", url], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        log.seek(0)
+        diagnostic = log.read()
+        # Try ordinary page images only when the generic video extractor explicitly
+        # rejects this URL. A failed login or partially saved gallery needs a retry.
+        parsed = urlsplit(url)
+        if (result.returncode and not (files.exists() and files.stat().st_size)
+                and parsed.netloc.lower() == host and "[generic]" in diagnostic
+                and f"[ytdl][error] ERROR: Unsupported URL: {url}" in diagnostic.splitlines()):
+            page_media = True
+            page = parsed._replace(path=parsed.path or "/").geturl()
+            result = subprocess.run([*command, "-o", "extractor.ytdl.enabled=false",
+                                     "-o", f"extractor.generic.keywords.dcp_post_id={log_path.stem[:12]}",
+                                     "--", "generic:" + page], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            log.seek(0)
+            diagnostic = log.read()
     paths = files.read_text().splitlines() if files.exists() else []
-    diagnostic = log_path.read_text(errors="replace")
     partial = re.search(r"\[warning\].*(?:gallery \w+:|missing media in post|media unavailable|"
                         r"error while extracting media files)|^\[\w+\]\[error\] gallery \w+:", diagnostic, re.I | re.M)
     if result.returncode or partial or (unsupported.exists() and unsupported.stat().st_size):
@@ -195,8 +299,10 @@ def download(url, host, work, log_path):
         count = len(set(paths))
         folders = {Path(p).parent for p in paths}
         folder = folders.pop() if len(folders) == 1 else DESTINATION
-        return count, folder
-    if result.returncode & 16 or re.search(
+        return "Page media saved" if page_media else "Post saved", count, folder
+    if "oauth:pixiv" in diagnostic and "'refresh-token' required" in diagnostic:
+        reason += " Authorize Pixiv once with gallery-dl oauth:pixiv, then retry."
+    elif result.returncode & 16 or re.search(
         r"log[ -]?in (?:is )?(?:needed|required)|sign[ -]?in|cookies?.*(?:needed|required|missing|not found)|"
         r"unauthorized|forbidden|blocked by network security|\b(?:401|403)\b", diagnostic, re.I
     ):
@@ -208,10 +314,6 @@ def main():
     if len(sys.argv) > 2:
         notify("Download failed", f"Usage: {APP} [URL]")
         return 2
-    url = sys.argv[1].strip() if len(sys.argv) == 2 else browser_url()
-    parsed = urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname or re.search(r"\s", url):
-        raise ValueError("Expected one HTTP or HTTPS post URL.")
     if not CONFIG.is_file():
         raise ValueError(f"Missing gallery-dl config: {CONFIG}")
     if not os.environ.get("XDG_RUNTIME_DIR"):
@@ -220,6 +322,10 @@ def main():
     state = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / APP
     for directory in (runtime, state, DESTINATION):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    url, app_id = (sys.argv[1].strip(), "") if len(sys.argv) == 2 else browser_url(runtime)
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or re.search(r"\s", url):
+        raise ValueError("Expected one HTTP or HTTPS post URL.")
     key = hashlib.sha256(url.encode()).hexdigest()
     with (runtime / f"{key}.lock").open("a") as lock:
         try:
@@ -227,14 +333,23 @@ def main():
         except BlockingIOError:
             notify("Already downloading", url)
             return
-        with tempfile.TemporaryDirectory(dir=runtime) as work:
-            count, folder = download(url, parsed.hostname, Path(work), state / f"{key}.log")
-    notify("Post saved", f"{count} media file{'s' if count != 1 else ''} in {folder}", folder)
+        # Different post URLs can resolve to the same files (short links, embeds).
+        # Capture first, then serialize writers and let gallery-dl skip completed files.
+        with (runtime / "download.lock").open("a") as writer:
+            try:
+                fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                notify("Post queued", url)
+                fcntl.flock(writer, fcntl.LOCK_EX)
+            notify("Downloading post", url)
+            with tempfile.TemporaryDirectory(dir=runtime) as work:
+                title, count, folder = download(url, parsed.hostname, Path(work), state / f"{key}.log", app_id)
+    notify(title, f"{count} media file{'s' if count != 1 else ''} in {folder}", folder)
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         notify("Download failed", str(error))
         sys.exit(1)
