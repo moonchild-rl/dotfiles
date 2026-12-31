@@ -25,7 +25,30 @@ HOME = Path.home()
 CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
 CONFIG = CONFIG_HOME / "gallery-dl" / f"{APP}.json"
 DESTINATION = HOME / "Downloads" / "DCP"
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / APP
+LAST_ERROR = RUNTIME / "last-error.log"
 os.environ["PATH"] = f"{HOME}/.local/bin:{HOME}/bin:/usr/local/bin:/usr/bin:{os.environ['PATH']}"
+
+
+class PostDownloadError(ValueError):
+    def __init__(self, message, diagnostic):
+        super().__init__(message)
+        self.diagnostic = diagnostic
+
+
+def report_failure(error):
+    message = str(error)
+    try:
+        RUNTIME.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=RUNTIME, delete=False) as log:
+            log.write(message + "\n")
+            if isinstance(error, PostDownloadError):
+                log.write("\n" + error.diagnostic)
+        os.replace(log.name, LAST_ERROR)
+        message = f"Run dcpe for details.\n{message}"
+    except OSError as log_error:
+        print(f"Could not update {LAST_ERROR}: {log_error}", file=sys.stderr)
+    notify("Download failed", message)
 
 
 def notify(title, body, folder=None):
@@ -167,9 +190,52 @@ def firefox_profiles(app_id):
     return dict.fromkeys(ordered)
 
 
-def site_cookies(profiles, domain, name, work):
-    # Read a consistent view including Firefox's live WAL. gallery-dl's immutable
-    # SQLite reader can miss a recent login until Firefox checkpoints the database.
+def file_revision(path):
+    try:
+        stat = path.stat()
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    except FileNotFoundError:
+        return None
+
+
+def read_cookie_rows(database, domain, work):
+    query = """
+        SELECT host, path, isSecure,
+               CASE WHEN expiry > 100000000000 THEN expiry/1000 ELSE coalesce(expiry, 0) END AS expires,
+               name, value FROM moz_cookies
+        WHERE (host = :domain OR substr(host, -length(:suffix)) = :suffix
+               OR (substr(host, 1, 1) = '.' AND substr(:domain, -length(host)) = host))
+          AND NOT instr(originAttributes, 'userContextId=')
+          AND NOT instr(originAttributes, 'partitionKey=')
+          AND (expires = 0 OR expires > :now)
+    """
+    params = {"domain": domain, "suffix": "." + domain, "now": int(time.time())}
+    try:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as conn:
+            return conn.execute(query, params).fetchall()
+    except sqlite3.OperationalError as error:
+        if (error.sqlite_errorcode & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+
+    # LibreWolf can hold an exclusive SQLite lock for the whole browser session.
+    # Read a private copy including committed WAL frames, even for a brand-new login.
+    sources = (database, database.with_name(database.name + "-wal"), database.with_name(database.name + "-journal"))
+    for _ in range(3):
+        with tempfile.TemporaryDirectory(dir=work) as directory:
+            before = list(map(file_revision, sources))
+            try:
+                for source, revision in zip(sources, before):
+                    if revision is not None:
+                        shutil.copyfile(source, Path(directory) / source.name)
+            except FileNotFoundError:
+                continue  # Firefox may checkpoint and remove the WAL during the copy.
+            if before[0] and before == list(map(file_revision, sources)):
+                with closing(sqlite3.connect(Path(directory) / database.name)) as conn:
+                    return conn.execute(query, params).fetchall()
+    raise sqlite3.OperationalError("Browser cookie database kept changing during capture")
+
+
+def site_cookies(profiles, domain, name, work, read_errors):
     selected = []
     matched = False
     for profile in profiles:
@@ -177,18 +243,9 @@ def site_cookies(profiles, domain, name, work):
         if not db.is_file():
             continue
         try:
-            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
-                rows = conn.execute("""
-                    SELECT host, path, isSecure,
-                           CASE WHEN expiry > 100000000000 THEN expiry/1000 ELSE coalesce(expiry, 0) END AS expires,
-                           name, value FROM moz_cookies
-                    WHERE (host = :domain OR substr(host, -length(:suffix)) = :suffix
-                           OR (substr(host, 1, 1) = '.' AND substr(:domain, -length(host)) = host))
-                      AND NOT instr(originAttributes, 'userContextId=')
-                      AND NOT instr(originAttributes, 'partitionKey=')
-                      AND (expires = 0 OR expires > :now)
-                """, {"domain": domain, "suffix": "." + domain, "now": int(time.time())}).fetchall()
-        except sqlite3.Error:
+            rows = read_cookie_rows(db, domain, work)
+        except (sqlite3.Error, OSError) as error:
+            read_errors.append(f"Could not read cookies from {profile.name}: {error}")
             continue
         if rows and (not name or any(key == name and value for *_, key, value in rows)):
             selected, matched = rows, True
@@ -198,7 +255,7 @@ def site_cookies(profiles, domain, name, work):
     if not selected:
         return None, False
 
-    # Only the selected site's cookies enter the per-job private runtime directory.
+    # Only the selected site's cookies are handed to the downloader.
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=work, delete=False) as jar:
         jar.write("# Netscape HTTP Cookie File\n")
         for host, path, secure, expires, key, value in selected:
@@ -228,7 +285,8 @@ def cookie_options(host, work, app_id):
             break
     if domain == "reddit.com" and (browser := os.environ.get("GL_REDDIT_BROWSER")):
         return ["--cookies-from-browser", browser], ""
-    source, matched = site_cookies(profiles, domain, name, work)
+    read_errors = []
+    source, matched = site_cookies(profiles, domain, name, work, read_errors)
     options = ["-o", "extractor.cookies=" + json.dumps(source)] if source else []
     hint = f"No {domain} login cookie was found in Firefox or LibreWolf." if name and not matched else ""
 
@@ -236,10 +294,10 @@ def cookie_options(host, work, app_id):
     if domain == "reddit.com":
         for _, site, session, extractor in COOKIE_SITES:
             if site != domain:
-                source, matched = site_cookies(profiles, site, session, work)
+                source, matched = site_cookies(profiles, site, session, work, read_errors)
                 if matched:
                     options += ["-o", f"extractor.{extractor}.cookies=" + json.dumps(source)]
-    return options, hint
+    return options, "\n".join(filter(None, (hint, *dict.fromkeys(read_errors))))
 
 
 def video_module_options():
@@ -258,7 +316,7 @@ def video_module_options():
     return ["-o", f"downloader.ytdl.module={module}", "-o", f"extractor.ytdl.module={module}"]
 
 
-def download(url, host, work, log_path, app_id):
+def download(url, host, work, key, app_id):
     cookies, login_hint = cookie_options(host, work, app_id)
     files = work / "files"
     unsupported = work / "unsupported"
@@ -266,9 +324,11 @@ def download(url, host, work, log_path, app_id):
                "-d", str(DESTINATION), *video_module_options(), *cookies,
                "--Print-to-file", "after:{_path}", str(files),
                "--Print-to-file", "skip:{_path}", str(files),
+               "--Print-to-file", "post-after:\fE dcp_text_path + '\\n' if locals().get('dcp_text_path')"
+               " and count == 0 and content.strip() else ''", str(files),
                "--write-unsupported", str(unsupported)]
     page_media = False
-    with log_path.open("w+", encoding="utf-8", errors="replace") as log:
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace", dir=work) as log:
         result = subprocess.run([*command, "--", url], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         log.seek(0)
         diagnostic = log.read()
@@ -281,7 +341,7 @@ def download(url, host, work, log_path, app_id):
             page_media = True
             page = parsed._replace(path=parsed.path or "/").geturl()
             result = subprocess.run([*command, "-o", "extractor.ytdl.enabled=false",
-                                     "-o", f"extractor.generic.keywords.dcp_post_id={log_path.stem[:12]}",
+                                     "-o", f"extractor.generic.keywords.dcp_post_id={key[:12]}",
                                      "--", "generic:" + page], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
             log.seek(0)
             diagnostic = log.read()
@@ -295,7 +355,6 @@ def download(url, host, work, log_path, app_id):
     elif any(not Path(p).is_file() or not Path(p).stat().st_size for p in paths):
         reason = "A reported media file is missing or empty."
     else:
-        log_path.unlink()
         count = len(set(paths))
         folders = {Path(p).parent for p in paths}
         folder = folders.pop() if len(folders) == 1 else DESTINATION
@@ -307,27 +366,31 @@ def download(url, host, work, log_path, app_id):
         r"unauthorized|forbidden|blocked by network security|\b(?:401|403)\b", diagnostic, re.I
     ):
         reason += " Open the restricted post in a signed-in Firefox or LibreWolf profile, then retry."
-    raise ValueError("\n".join(filter(None, (url, reason, login_hint, f"Details: {log_path}"))))
+    errors = re.findall(r"^\[[^\]]+\]\[error\] (.+)$", diagnostic, re.M)
+    detail = errors[-1][:240] if errors else ""
+    raise PostDownloadError("\n".join(filter(None, (reason, detail, login_hint, url))), diagnostic)
 
 
 def main():
+    if sys.argv[1:] == ["--last-error"]:
+        try:
+            sys.stdout.write(LAST_ERROR.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            print("No download error recorded this session.")
+        return
     if len(sys.argv) > 2:
-        notify("Download failed", f"Usage: {APP} [URL]")
+        notify("Download failed", f"Usage: {APP} [URL | --last-error]")
         return 2
     if not CONFIG.is_file():
         raise ValueError(f"Missing gallery-dl config: {CONFIG}")
-    if not os.environ.get("XDG_RUNTIME_DIR"):
-        raise ValueError("XDG_RUNTIME_DIR is not set.")
-    runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / APP
-    state = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / APP
-    for directory in (runtime, state, DESTINATION):
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    url, app_id = (sys.argv[1].strip(), "") if len(sys.argv) == 2 else browser_url(runtime)
+    RUNTIME.mkdir(mode=0o700, exist_ok=True)
+    DESTINATION.mkdir(mode=0o700, parents=True, exist_ok=True)
+    url, app_id = (sys.argv[1].strip(), "") if len(sys.argv) == 2 else browser_url(RUNTIME)
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname or re.search(r"\s", url):
         raise ValueError("Expected one HTTP or HTTPS post URL.")
     key = hashlib.sha256(url.encode()).hexdigest()
-    with (runtime / f"{key}.lock").open("a") as lock:
+    with (RUNTIME / f"{key}.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -335,21 +398,21 @@ def main():
             return
         # Different post URLs can resolve to the same files (short links, embeds).
         # Capture first, then serialize writers and let gallery-dl skip completed files.
-        with (runtime / "download.lock").open("a") as writer:
+        with (RUNTIME / "download.lock").open("a") as writer:
             try:
                 fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 notify("Post queued", url)
                 fcntl.flock(writer, fcntl.LOCK_EX)
             notify("Downloading post", url)
-            with tempfile.TemporaryDirectory(dir=runtime) as work:
-                title, count, folder = download(url, parsed.hostname, Path(work), state / f"{key}.log", app_id)
-    notify(title, f"{count} media file{'s' if count != 1 else ''} in {folder}", folder)
+            with tempfile.TemporaryDirectory(dir=RUNTIME) as work:
+                title, count, folder = download(url, parsed.hostname, Path(work), key, app_id)
+    notify(title, f"{count} file{'s' if count != 1 else ''} in {folder}", folder)
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        notify("Download failed", str(error))
+        report_failure(error)
         sys.exit(1)

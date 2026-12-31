@@ -33,12 +33,14 @@
     },
 
     "twitter": {
+      "text-tweets": true,
       "size": ["medium", "small", "large", "orig"],
       "directory": ["{author[name]}", "twitter"],
       "filename": "{tweet_id}_{author[name]}_{num}.{extension}",
       "postprocessors": [{
         "name": "metadata", "event": "post", "mode": "custom",
-        "filename": "{tweet_id}_{author[name]}.txt", "content-format": "{content}\n"
+        "filename": "{tweet_id}_{author[name]}.txt", "content-format": "{content}\n",
+        "metadata-path": "dcp_text_path"
       }]
     },
 

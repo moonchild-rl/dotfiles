@@ -10,6 +10,7 @@ alias neofetch='fastfetch'
 alias icat='kitten icat'
 alias yt='yt-dlp -f "bv*+ba/b" --format-sort-reset -S "res:720,+size"'
 alias lg='lazygit'
+alias lzd='lazydocker'
 alias train='terminal-rain --thunder --sound'
 alias wtr='curl wttr.in'
 alias ats='atuin search -i'  # delete: Ctrl+O → Ctrl+D, or Ctrl+A → d
@@ -27,3 +28,6 @@ alias zjd='zellij delete-all-sessions' # Delete dead/resurrectable sessions from
 alias lsua='lsu --all'
 alias lsuu='lsu --user'
 alias lsuf='lsu --active failed'
+
+# DCP
+alias dcpe='download-current-post --last-error'
