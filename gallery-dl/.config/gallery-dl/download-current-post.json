@@ -38,9 +38,13 @@
       "directory": ["{author[name]}", "twitter"],
       "filename": "{tweet_id}_{author[name]}_{num}.{extension}",
       "postprocessors": [{
-        "name": "metadata", "event": "post", "mode": "custom",
-        "filename": "{tweet_id}_{author[name]}.txt", "content-format": "{content}\n",
-        "metadata-path": "dcp_text_path"
+        "type": "dcp-tweet-text",
+        "filter": "count or lang == 'en' or locals().get('dcp_english')",
+        "content-format": "\fE (content if count else locals().get('dcp_english') or content) + '\\n'"
+      }, {
+        "type": "dcp-tweet-text",
+        "filter": "not count and lang != 'en' and not locals().get('dcp_english')",
+        "skip": true
       }]
     },
 
@@ -98,6 +102,14 @@
         "format_sort_force": true,
         "noplaylist": true
       }
+    }
+  },
+
+  "postprocessor": {
+    "dcp-tweet-text": {
+      "name": "metadata", "event": "post", "mode": "custom",
+      "filename": "{tweet_id}_{author[name]}.txt", "content-format": "{content}\n",
+      "metadata-path": "dcp_text_path"
     }
   },
 

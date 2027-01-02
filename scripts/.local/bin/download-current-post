@@ -320,7 +320,8 @@ def download(url, host, work, key, app_id):
     cookies, login_hint = cookie_options(host, work, app_id)
     files = work / "files"
     unsupported = work / "unsupported"
-    command = ["gallery-dl", "--config-ignore", "-c", str(CONFIG), "--no-input", "--no-colors",
+    command = ["gallery-dl", "--config-ignore", "-c", str(CONFIG), "-X", str(CONFIG.parent / "dcp-extractors"),
+               "--no-input", "--no-colors",
                "-d", str(DESTINATION), *video_module_options(), *cookies,
                "--Print-to-file", "after:{_path}", str(files),
                "--Print-to-file", "skip:{_path}", str(files),
